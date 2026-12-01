@@ -12,7 +12,7 @@ COPY app/arktest.py /opt/arkcompiler-test/arktest.py
 RUN ln -s /opt/arkcompiler-test/arktest.py /opt/arkcompiler-test/bin/arkcompiler-test \
     && chmod 755 /opt/arkcompiler-test/arktest.py
 FROM runtime AS generate
-RUN arkcompiler-test generate && arkcompiler-test verify --execute
+RUN ulimit -s 8192 && arkcompiler-test generate && arkcompiler-test verify --execute
 FROM runtime AS final
 COPY --from=generate /opt/arkcompiler-test/corpus /opt/arkcompiler-test/corpus
 WORKDIR /work

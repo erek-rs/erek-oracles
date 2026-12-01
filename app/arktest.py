@@ -7,6 +7,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import re
+import resource
 import shutil
 import struct
 import subprocess
@@ -44,12 +45,24 @@ def inspect(path):
             "checksum": checksum, "sha256": digest(path)}
 
 
+def _cap_stack_8mib():
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+        limit = 8 * 1024 * 1024
+        if soft == resource.RLIM_INFINITY or soft > limit:
+            new_hard = hard if (hard != resource.RLIM_INFINITY and hard < limit) else hard
+            resource.setrlimit(resource.RLIMIT_STACK, (min(limit, new_hard) if new_hard != resource.RLIM_INFINITY else limit, new_hard))
+    except (ValueError, OSError):
+        pass
+
+
 def call(tool, args, cwd=None, timeout=30):
     argv = [str(ROOT / "bin" / tool)] + list(map(str, args))
     env = dict(os.environ, LD_LIBRARY_PATH=str(ROOT / "lib"), LC_ALL="C.UTF-8", TZ="UTC")
+    preexec = _cap_stack_8mib if tool == "ark_js_vm" else None
     try:
         p = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=timeout)
+                           stderr=subprocess.PIPE, timeout=timeout, preexec_fn=preexec)
         return {"command": argv, "exit_code": p.returncode,
                 "stdout": p.stdout.decode("utf-8", errors="replace"),
                 "stderr": p.stderr.decode("utf-8", errors="replace"), "timeout": False}
