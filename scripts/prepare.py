@@ -191,10 +191,12 @@ def stage_test262(checkout, tree, frontend, sources, cases):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--openharmony", type=Path, default=REPO / "OpenHarmony-7.0-Release")
+    p.add_argument("--toolchain-dir", type=Path, default=None,
+                   help="prebuilt toolchain directory containing bin/, lib/, and optional licenses/third_party")
     p.add_argument("--update-lock", action="store_true", help="explicitly accept new upstream revisions and selected source hashes")
     args = p.parse_args()
     oh = args.openharmony.resolve()
-    out = oh / "out/x64.release"
+    out = args.toolchain_dir.resolve() if args.toolchain_dir else (oh / "out/x64.release")
     frontend = oh / "arkcompiler/ets_frontend"
     test = frontend / "es2panda/test"
     cases = json.loads((REPO / "config/local-cases.json").read_text())
@@ -297,10 +299,10 @@ def main():
     (stage / "bin").mkdir(parents=True)
     (stage / "lib").mkdir()
     binaries = {
-        "bin/es2abc": "arkcompiler/ets_frontend/es2abc",
-        "bin/ark_disasm": "arkcompiler/runtime_core/ark_disasm",
-        "bin/ark_js_vm": "arkcompiler/ets_runtime/ark_js_vm",
-        "lib/libark_jsruntime.so": "arkcompiler/ets_runtime/libark_jsruntime.so"}
+        "bin/es2abc": "bin/es2abc" if args.toolchain_dir else "arkcompiler/ets_frontend/es2abc",
+        "bin/ark_disasm": "bin/ark_disasm" if args.toolchain_dir else "arkcompiler/runtime_core/ark_disasm",
+        "bin/ark_js_vm": "bin/ark_js_vm" if args.toolchain_dir else "arkcompiler/ets_runtime/ark_js_vm",
+        "lib/libark_jsruntime.so": "lib/libark_jsruntime.so" if args.toolchain_dir else "arkcompiler/ets_runtime/libark_jsruntime.so"}
     artifact_info = {}
     for target, source in binaries.items():
         src = out / source
@@ -359,11 +361,17 @@ def main():
     shutil.copy2(REPO / "LICENSE", licenses / "arkcompiler-test-LICENSE")
     shutil.copy2(checkout / "LICENSE", licenses / "test262-LICENSE")
     for component in [oh / "arkcompiler", oh / "third_party"]:
+        if not component.is_dir():
+            continue
         for f in sorted(component.rglob("*")):
             if f.is_file() and f.name.upper().startswith(("LICENSE", "LICENCE", "NOTICE", "COPYING", "COPYRIGHT")):
                 dst = licenses / f.relative_to(oh)
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dst)
+    if args.toolchain_dir and (out / "licenses/third_party").is_dir():
+        tp_dst = licenses / "third_party"
+        if not tp_dst.exists():
+            shutil.copytree(out / "licenses/third_party", tp_dst)
     write(stage / "cases.json", cases)
     generator_hashes = {}
     for directory in ["app", "scripts", "config", "cases"]:

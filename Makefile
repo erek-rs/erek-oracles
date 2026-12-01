@@ -1,6 +1,6 @@
 OPENHARMONY ?= OpenHarmony-7.0-Release
-IMAGE := arkcompiler-test:latest
-IMAGE_REF := ghcr.io/fxti/arkcompiler-test:latest
+IMAGE := oracle-abc:latest
+IMAGE_REF := ghcr.io/erek-rs/oracle-abc:latest
 .PHONY: prepare build verify test tool-bundle push
 prepare:
 	python3 scripts/prepare.py --openharmony "$(OPENHARMONY)"
@@ -13,8 +13,8 @@ test:
 	python3 scripts/smoke.py --image "$(IMAGE)"
 tool-bundle:
 	test -x .stage/bin/es2abc
-	tar --zstd -C .stage -cf "$${TOOLS_BUNDLE:-arkcompiler-test-tools.tar.zst}" \
-		bin lib sources licenses versions.json profiles.json cases.json build-info.json
+	tar --zstd -C .stage -cf "$${TOOLS_BUNDLE:-ark-toolchain-linux-x64.tar.zst}" \
+		bin lib licenses versions.json profiles.json
 push:
 	docker image inspect "$(IMAGE)" >/dev/null
 	docker tag "$(IMAGE)" "$(IMAGE_REF)"

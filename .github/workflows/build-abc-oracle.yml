@@ -1,0 +1,165 @@
+name: build-abc-oracle
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - 'app/**'
+      - 'cases/**'
+      - 'config/**'
+      - 'scripts/prepare.py'
+      - 'scripts/smoke.py'
+      - 'upstream.lock.json'
+      - 'wild-haps/**'
+      - '.github/workflows/build-abc-oracle.yml'
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  LEGACY_SEED_IMAGE: ghcr.io/fxti/arkcompiler-test@sha256:a39526126a10b9bc5fdde3f1560ad41c66403ca046d36157d7b771e16690f70b
+  TOOLCHAIN_RELEASE_TAG: toolchain-ohos-7.0
+  TOOLCHAIN_ARCHIVE: ark-toolchain-ohos-7.0-linux-x64.tar.zst
+  CORPUS_RELEASE_TAG: corpus-abc-v1
+  ORACLE_IMAGE: ghcr.io/erek-rs/oracle-abc
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android || true
+          df -h
+
+      - name: Checkout erek-oracles (with test262 submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Bootstrap toolchain-ohos-7.0 Release asset if absent
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TOOLCHAIN_RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TOOLCHAIN_RELEASE_TAG already exists; skipping seed extraction."
+            exit 0
+          fi
+          echo "Bootstrapping $TOOLCHAIN_RELEASE_TAG from verified seed $LEGACY_SEED_IMAGE..."
+          docker pull "$LEGACY_SEED_IMAGE"
+          cid=$(docker create "$LEGACY_SEED_IMAGE")
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          mkdir -p /tmp/seed-extract/bin /tmp/seed-extract/lib /tmp/seed-extract/licenses
+          for b in es2abc ark_disasm ark_js_vm; do
+            docker cp "$cid:/opt/arkcompiler-test/bin/$b" "/tmp/seed-extract/bin/$b"
+            chmod 755 "/tmp/seed-extract/bin/$b"
+          done
+          docker cp "$cid:/opt/arkcompiler-test/lib/libark_jsruntime.so" "/tmp/seed-extract/lib/libark_jsruntime.so"
+          docker cp "$cid:/opt/arkcompiler-test/licenses/." "/tmp/seed-extract/licenses/"
+          mkdir -p /tmp/seed-rel
+          tar --zstd -C /tmp/seed-extract -cf "/tmp/seed-rel/$TOOLCHAIN_ARCHIVE" bin lib licenses
+          (cd /tmp/seed-rel && sha256sum "$TOOLCHAIN_ARCHIVE" > SHA256SUMS)
+          gh release create "$TOOLCHAIN_RELEASE_TAG" \
+            "/tmp/seed-rel/$TOOLCHAIN_ARCHIVE" \
+            "/tmp/seed-rel/SHA256SUMS" \
+            --repo "${{ github.repository }}" \
+            --title "ArkCompiler Host Linux x64 Toolchain (OpenHarmony 7.0 Release)" \
+            --notes "Extracted and SHA-256 verified host x64 binaries (es2abc, ark_disasm, ark_js_vm, libark_jsruntime.so) from $LEGACY_SEED_IMAGE."
+          rm -rf /tmp/seed-extract /tmp/seed-rel
+
+      - name: Download & verify prebuilt ArkCompiler toolchain from GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/toolchain-dl /tmp/ark-toolchain
+          gh release download "$TOOLCHAIN_RELEASE_TAG" --repo "${{ github.repository }}" --dir /tmp/toolchain-dl
+          (cd /tmp/toolchain-dl && sha256sum -c SHA256SUMS)
+          tar --zstd -xf "/tmp/toolchain-dl/$TOOLCHAIN_ARCHIVE" -C /tmp/ark-toolchain
+          rm -rf /tmp/toolchain-dl
+
+      - name: Fetch locked OpenHarmony sources directly from github.com/openharmony/*
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+
+          lock = json.loads(Path("upstream.lock.json").read_text())
+          revs = lock["revisions"]
+          mapping = {
+              "ets_frontend": "openharmony/arkcompiler_ets_frontend",
+              "ets_runtime": "openharmony/arkcompiler_ets_runtime",
+              "runtime_core": "openharmony/arkcompiler_runtime_core",
+          }
+          base = Path("/tmp/ohos/arkcompiler")
+          base.mkdir(parents=True, exist_ok=True)
+          for comp, gh_repo in mapping.items():
+              sha = revs[comp]
+              dest = base / comp
+              subprocess.check_call(["git", "init", "-q", str(dest)])
+              subprocess.check_call([
+                  "git", "-C", str(dest), "fetch", "--filter=blob:none", "--depth", "1",
+                  f"https://github.com/{gh_repo}.git", sha
+              ])
+              subprocess.check_call(["git", "-C", str(dest), "checkout", "-q", "FETCH_HEAD"])
+              head = subprocess.check_output(["git", "-C", str(dest), "rev-parse", "HEAD"], text=True).strip()
+              assert head == sha, f"{comp}: {head} != {sha}"
+              print(f"Checked out {gh_repo} @ {sha}")
+          PY
+
+      - name: Stage inputs & build ghcr.io/erek-rs/oracle-abc
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare.py --openharmony /tmp/ohos --toolchain-dir /tmp/ark-toolchain
+          rm -rf /tmp/ohos /tmp/ark-toolchain
+          docker build --platform linux/amd64 -t "$ORACLE_IMAGE:ohos-7.0" -t "$ORACLE_IMAGE:latest" .
+          python3 -m unittest discover -s tests -v
+          python3 scripts/smoke.py --image "$ORACLE_IMAGE:ohos-7.0"
+
+      - name: Push ghcr.io/erek-rs/oracle-abc to GHCR
+        id: push_img
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$ORACLE_IMAGE:ohos-7.0"
+          docker push "$ORACLE_IMAGE:latest"
+          digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$ORACLE_IMAGE:ohos-7.0")
+          echo "Published digest: $digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Export & publish offline corpus tarballs (corpus-abc-v1.tar.zst + wild-haps-v1.tar.zst)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/exports/corpus /tmp/rel-out
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v /tmp/exports:/work "$ORACLE_IMAGE:ohos-7.0" export /work/corpus
+          tar --zstd -C /tmp/exports/corpus -cf /tmp/rel-out/corpus-abc-v1.tar.zst .
+          tar --zstd -C "$PWD" -cf /tmp/rel-out/wild-haps-v1.tar.zst wild-haps
+          printf '%s\n' "${{ steps.push_img.outputs.digest }}" > /tmp/rel-out/oracle-digest.txt
+          (cd /tmp/rel-out && sha256sum corpus-abc-v1.tar.zst wild-haps-v1.tar.zst oracle-digest.txt > SHA256SUMS)
+          cat /tmp/rel-out/SHA256SUMS
+          if gh release view "$CORPUS_RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$CORPUS_RELEASE_TAG" \
+              /tmp/rel-out/corpus-abc-v1.tar.zst \
+              /tmp/rel-out/wild-haps-v1.tar.zst \
+              /tmp/rel-out/oracle-digest.txt \
+              /tmp/rel-out/SHA256SUMS \
+              --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$CORPUS_RELEASE_TAG" \
+              /tmp/rel-out/corpus-abc-v1.tar.zst \
+              /tmp/rel-out/wild-haps-v1.tar.zst \
+              /tmp/rel-out/oracle-digest.txt \
+              /tmp/rel-out/SHA256SUMS \
+              --repo "${{ github.repository }}" \
+              --title "ArkCompiler Offline Corpus & Wild HAPs v1 (OpenHarmony 7.0)" \
+              --notes "Zero-Docker offline fixtures exported from ${{ steps.push_img.outputs.digest }}."
+          fi
