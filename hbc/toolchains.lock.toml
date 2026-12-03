@@ -1,0 +1,30 @@
+# Reproducible Meta Hermes Linux x64 CLI toolchain lock for `erek-oracles` (`#110`).
+# Official MIT release tarballs published on https://github.com/facebook/hermes/releases.
+
+schema_version = 1
+license = "MIT"
+upstream_repo = "https://github.com/facebook/hermes"
+
+[toolchains.v84]
+bytecode_version = 84
+release_tag = "v0.11.0"
+commit = "204045369cbbfac531867b780d72716422a2443d"
+url = "https://github.com/facebook/hermes/releases/download/v0.11.0/hermes-cli-linux-v0.11.0.tar.gz"
+archive_sha256 = "7e318a965b77fd97115aff017b9315933a0bef259e17881ae8fafa41befdd74a"
+binaries = ["hermesc", "hermes", "hbcdump"]
+
+[toolchains.v89]
+bytecode_version = 89
+release_tag = "v0.12.0"
+commit = "7d3e091b59ff5e5a9e722718c01d81dab52d4300"
+url = "https://github.com/facebook/hermes/releases/download/v0.12.0/hermes-cli-linux-v0.12.0.tar.gz"
+archive_sha256 = "e225c3ec25471c253f3167ff07afa5a3e44f7940f11214081c79e18444915145"
+binaries = ["hermesc", "hermes", "hbcdump"]
+
+[toolchains.v96]
+bytecode_version = 96
+release_tag = "v0.13.0"
+commit = "4b3bf912cc0f705b51b71ce1a5b8bd79b93a451b"
+url = "https://github.com/facebook/hermes/releases/download/v0.13.0/hermes-cli-linux.tar.gz"
+archive_sha256 = "aead6eb0b8f563bb022354352eae32dad96c933330b6c1941b6db17674ca68ae"
+binaries = ["hermesc", "hermes", "hbcdump"]
