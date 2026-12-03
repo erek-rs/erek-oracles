@@ -38,7 +38,7 @@ class TestHbcOracles(unittest.TestCase):
     def test_toolchains_lock_present(self):
         lock_path = Path(__file__).resolve().parent.parent / "hbc" / "toolchains.lock.toml"
         text = lock_path.read_text(encoding="utf-8")
-        for ver in ("v84", "v89", "v96"):
+        for ver in ("v84", "v89", "v96", "v98", "v99"):
             self.assertIn(f"[toolchains.{ver}]", text)
 
 

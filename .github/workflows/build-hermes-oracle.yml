@@ -1,0 +1,174 @@
+name: build-hermes-oracle
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'hbc/**'
+      - '.github/workflows/build-hermes-oracle.yml'
+
+permissions:
+  contents: write
+
+env:
+  TOOLCHAIN_V1_TAG: toolchain-hermes-v1
+  TOOLCHAIN_RELEASE_TAG: toolchain-hermes-v2
+  TOOLCHAIN_ARCHIVE: hermes-cli-linux-x64-v2.tar.zst
+  ABC_CORPUS_TAG: corpus-abc-v1
+  ABC_CORPUS_ARCHIVE: corpus-abc-v1.tar.zst
+  HBC_CORPUS_TAG: corpus-hbc-v2
+  HBC_CORPUS_ARCHIVE: corpus-hbc-v2.tar.zst
+
+jobs:
+  build-v1-cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - ver: v98
+            ver_num: 98
+            commit: 40b4c8d4e22ed2b9af46aba81aec3ca8aa5e169c
+          - ver: v99
+            ver_num: 99
+            commit: 68272abc6b3079246c1972be443f595be07dde08
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build libicu-dev python3 git ca-certificates
+
+      - name: Checkout locked facebook/hermes (${{ matrix.ver }} @ ${{ matrix.commit }})
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/hermes-src
+          cd /tmp/hermes-src
+          git init -q
+          git remote add origin https://github.com/facebook/hermes.git
+          git fetch --depth 1 origin "${{ matrix.commit }}"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${{ matrix.commit }}"
+
+      - name: Build static hermesc, hermes, and hbcdump (${{ matrix.ver }})
+        run: |
+          set -euo pipefail
+          cmake -S /tmp/hermes-src -B /tmp/hermes-build -G Ninja \
+            -DHERMES_STATIC_LINK=ON \
+            -DHERMES_ENABLE_INTL=OFF \
+            -DLIBREADLINE_FOUND=FALSE \
+            -DLIBTINFO_FOUND=FALSE \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DHERMES_ENABLE_TEST_SUITE=OFF \
+            -DCMAKE_CXX_FLAGS="-s" \
+            -DCMAKE_C_FLAGS="-s" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,--whole-archive -lpthread -Wl,--no-whole-archive"
+          cmake --build /tmp/hermes-build --target hermesc hermes hbcdump -j 4
+
+          mkdir -p "/tmp/out/${{ matrix.ver }}"
+          cp /tmp/hermes-build/bin/hermesc /tmp/hermes-build/bin/hermes /tmp/hermes-build/bin/hbcdump "/tmp/out/${{ matrix.ver }}/"
+          cp /tmp/hermes-src/LICENSE "/tmp/out/LICENSE"
+
+          # Smoke verify static binaries & bytecode version
+          file "/tmp/out/${{ matrix.ver }}/hermesc" "/tmp/out/${{ matrix.ver }}/hermes" "/tmp/out/${{ matrix.ver }}/hbcdump"
+          printf 'print("ok-" + (40 + 2));\n' > /tmp/smoke.js
+          "/tmp/out/${{ matrix.ver }}/hermesc" -emit-binary -out /tmp/smoke.hbc /tmp/smoke.js
+          test "$( "/tmp/out/${{ matrix.ver }}/hermes" -b /tmp/smoke.hbc )" = "ok-42"
+          "/tmp/out/${{ matrix.ver }}/hbcdump" -pretty-disassemble /tmp/smoke.hbc | grep -q "Bytecode version number: ${{ matrix.ver_num }}"
+
+      - name: Upload ${{ matrix.ver }} static CLI binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermes-bin-${{ matrix.ver }}
+          path: /tmp/out
+
+  package-and-publish:
+    needs: build-v1-cli
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout erek-oracles
+        uses: actions/checkout@v4
+
+      - name: Download v98 & v99 static CLI artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: hermes-bin-*
+          path: /tmp/hermes-cli
+          merge-multiple: true
+
+      - name: Hydrate locked Legacy v84/v89/v96 CLI binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/tc-v1-dl /tmp/tc-v1
+          gh release download "$TOOLCHAIN_V1_TAG" --repo "${{ github.repository }}" --dir /tmp/tc-v1-dl
+          tar --zstd -xf /tmp/tc-v1-dl/hermes-cli-linux-x64-v1.tar.zst -C /tmp/tc-v1
+          for v in v84 v89 v96; do
+            cp -r "/tmp/tc-v1/$v" "/tmp/hermes-cli/$v"
+          done
+          rm -rf /tmp/tc-v1-dl /tmp/tc-v1
+
+      - name: Package & publish toolchain-hermes-v2 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rel-tc
+          python3 hbc/build_hbc_oracles.py package-toolchain \
+            --hermes-cli-dir /tmp/hermes-cli \
+            --license /tmp/hermes-cli/LICENSE \
+            --out "/tmp/rel-tc/$TOOLCHAIN_ARCHIVE"
+          (cd /tmp/rel-tc && sha256sum "$TOOLCHAIN_ARCHIVE" > SHA256SUMS)
+          if gh release view "$TOOLCHAIN_RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TOOLCHAIN_RELEASE_TAG" \
+              "/tmp/rel-tc/$TOOLCHAIN_ARCHIVE" \
+              "/tmp/rel-tc/SHA256SUMS" \
+              --clobber \
+              --repo "${{ github.repository }}"
+          else
+            gh release create "$TOOLCHAIN_RELEASE_TAG" \
+              "/tmp/rel-tc/$TOOLCHAIN_ARCHIVE" \
+              "/tmp/rel-tc/SHA256SUMS" \
+              --repo "${{ github.repository }}" \
+              --title "Meta Hermes Host Linux x64 CLI Toolchain (v84, v89, v96, v98, v99)" \
+              --notes "Deterministic MIT-licensed Linux x64 Hermes toolchain bundle (hermesc, hermes, hbcdump) across Legacy HBC (v84, v89, v96) and Hermes V1 (v98 @ hermes-v250829098.0.19, v99 @ hermes-v260318099.0.9)."
+          fi
+
+      - name: Build & publish corpus-hbc-v2 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/abc-dl /tmp/abc-corpus /tmp/rel-corpus
+          gh release download "$ABC_CORPUS_TAG" --repo "${{ github.repository }}" --pattern "$ABC_CORPUS_ARCHIVE" --dir /tmp/abc-dl
+          tar --zstd -xf "/tmp/abc-dl/$ABC_CORPUS_ARCHIVE" -C /tmp/abc-corpus
+          rm -rf /tmp/abc-dl
+
+          python3 hbc/build_hbc_oracles.py build-corpus \
+            --abc-corpus-dir /tmp/abc-corpus \
+            --hermes-cli-dir /tmp/hermes-cli \
+            --out-dir /tmp/hbc-corpus \
+            --archive "/tmp/rel-corpus/$HBC_CORPUS_ARCHIVE" \
+            --jobs 4
+          (cd /tmp/rel-corpus && sha256sum "$HBC_CORPUS_ARCHIVE" > SHA256SUMS)
+          cat /tmp/rel-corpus/SHA256SUMS
+          cat /tmp/hbc-corpus/summary.json
+
+          if gh release view "$HBC_CORPUS_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$HBC_CORPUS_TAG" \
+              "/tmp/rel-corpus/$HBC_CORPUS_ARCHIVE" \
+              "/tmp/rel-corpus/SHA256SUMS" \
+              --clobber \
+              --repo "${{ github.repository }}"
+          else
+            gh release create "$HBC_CORPUS_TAG" \
+              "/tmp/rel-corpus/$HBC_CORPUS_ARCHIVE" \
+              "/tmp/rel-corpus/SHA256SUMS" \
+              --repo "${{ github.repository }}" \
+              --title "Hermes Legacy & V1 (.hbc v84/v89/v96/v98/v99) Offline Corpus v2" \
+              --notes "Deterministic Hermes .hbc offline corpus + test262 VM ground truth across v84, v89, v96, v98, and v99."
+          fi

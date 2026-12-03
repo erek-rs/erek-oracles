@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Reproducible Meta Hermes (`v84`, `v89`, `v96`) toolchain & offline `.hbc` corpus builder.
+"""Reproducible Meta Hermes (`v84`, `v89`, `v96`, `v98`, `v99`) toolchain & offline `.hbc` corpus builder.
 
 Produces two deterministic `.tar.zst` Release archives for `erek-rs/erek-oracles`:
-  1. `hermes-cli-linux-x64-v1.tar.zst` (`toolchain-hermes-v1`)
-  2. `corpus-hbc-v1.tar.zst` (`corpus-hbc-v1`)
+  1. `hermes-cli-linux-x64-v2.tar.zst` (`toolchain-hermes-v2`)
+  2. `corpus-hbc-v2.tar.zst` (`corpus-hbc-v2`)
 
 Invariants:
   - Zero recursion (all walks iterative; zero self/mutual `def` cycles; zero `eval`/`exec`).
@@ -28,6 +28,8 @@ VERSIONS = (
     ("v84", 84),
     ("v89", 89),
     ("v96", 96),
+    ("v98", 98),
+    ("v99", 99),
 )
 PROFILES = (
     ("baseline", ("-O0",)),
@@ -173,7 +175,7 @@ def write_deterministic_zip(out_zip: Path, files: list[tuple[str, bytes]]) -> st
     return sha256_file(out_zip)
 
 
-def build_metro_containers(hermesc_v96: Path, out_dir: Path) -> list[dict]:
+def build_metro_containers(hermesc_v96: Path, hermesc_v99: Path, out_dir: Path) -> list[dict]:
     metro_src = """\
 var __modules = {};
 function __d(factory, moduleId, dependencyMap, verboseName) {
@@ -200,18 +202,26 @@ __r(0);
 """
     with tempfile.TemporaryDirectory(prefix="metro-hbc-") as td:
         js_p = Path(td) / "bundle.js"
-        hbc_p = Path(td) / "bundle.hbc"
+        hbc96_p = Path(td) / "bundle96.hbc"
+        hbc99_p = Path(td) / "bundle99.hbc"
         js_p.write_text(metro_src, encoding="utf-8")
         subprocess.run(
-            [str(hermesc_v96), "-emit-binary", "-O", "-w", "-out", str(hbc_p), str(js_p)],
+            [str(hermesc_v96), "-emit-binary", "-O", "-w", "-out", str(hbc96_p), str(js_p)],
             check=True,
         )
-        bundle_bytes = hbc_p.read_bytes()
+        subprocess.run(
+            [str(hermesc_v99), "-emit-binary", "-O", "-w", "-out", str(hbc99_p), str(js_p)],
+            check=True,
+        )
+        bundle_bytes = hbc96_p.read_bytes()
+        bundle_v99_bytes = hbc99_p.read_bytes()
         verify_hbc_header(bundle_bytes, 96)
+        verify_hbc_header(bundle_v99_bytes, 99)
 
     cdir = out_dir / "containers"
     apk_path = cdir / "rn-metro-demo.apk"
     ipa_path = cdir / "rn-metro-demo.ipa"
+    apk_v99_path = cdir / "rn-metro-v99.apk"
 
     apk_sha = write_deterministic_zip(
         apk_path,
@@ -225,6 +235,13 @@ __r(0);
         [
             ("Payload/RnDemo.app/Info.plist", b"<?xml version=\"1.0\"?><plist version=\"1.0\"></plist>\n"),
             ("Payload/RnDemo.app/main.jsbundle", bundle_bytes),
+        ],
+    )
+    apk_v99_sha = write_deterministic_zip(
+        apk_v99_path,
+        [
+            ("AndroidManifest.xml", b"<manifest package=\"dev.erek.rndemov99\"/>\n"),
+            ("assets/index.android.bundle", bundle_v99_bytes),
         ],
     )
     records = [
@@ -245,6 +262,15 @@ __r(0);
             "expected_stdout": "metro:hello-rn\n",
             "sha256": ipa_sha,
             "file_size": ipa_path.stat().st_size,
+        },
+        {
+            "container": "containers/rn-metro-v99.apk",
+            "kind": "AndroidApk",
+            "entry": "assets/index.android.bundle",
+            "bytecode_version": 99,
+            "expected_stdout": "metro:hello-rn\n",
+            "sha256": apk_v99_sha,
+            "file_size": apk_v99_path.stat().st_size,
         },
     ]
     (cdir / "manifest.json").write_text(
@@ -298,17 +324,19 @@ def build_corpus(
     sources = load_unique_js_sources(abc_corpus_dir)
 
     # Build deterministic job matrix:
-    # 1. All project + upstream .js cases across v84/v89/v96 x {baseline, debug-info, optimized}.
-    # 2. All test262 .js cases on v96/baseline, plus stratified 1-in-10 slice across v84/baseline & v89/baseline.
+    # 1. All project + upstream .js cases across v84/v89/v96/v98/v99 x {baseline, debug-info, optimized}.
+    # 2. All test262 .js cases on v96/baseline and v99/baseline, plus stratified 1-in-10 slice across v84/v89/v98.
     tasks: list[tuple[dict, str, int, str, tuple[str, ...]]] = []
     t262_idx = 0
     for item in sources:
         kind = item["origin"]["kind"]
         if kind == "test262":
             tasks.append((item, "v96", 96, "baseline", ("-O0",)))
+            tasks.append((item, "v99", 99, "baseline", ("-O0",)))
             if t262_idx % 10 == 0:
                 tasks.append((item, "v84", 84, "baseline", ("-O0",)))
                 tasks.append((item, "v89", 89, "baseline", ("-O0",)))
+                tasks.append((item, "v98", 98, "baseline", ("-O0",)))
             t262_idx += 1
         else:
             for ver_name, ver_num in VERSIONS:
@@ -323,6 +351,7 @@ def build_corpus(
     ]
     hc96 = hermes_cli_dir / "v96" / "hermesc"
     hm96 = hermes_cli_dir / "v96" / "hermes"
+    hc99 = hermes_cli_dir / "v99" / "hermesc"
 
     def eval_v96_ground_truth(item: dict) -> tuple[str, dict | None]:
         src_path = abc_corpus_dir / item["source"]
@@ -484,7 +513,7 @@ def build_corpus(
             d.rmdir()
 
     rows.sort(key=lambda r: r["hbc"])
-    containers = build_metro_containers(hc96, out_dir)
+    containers = build_metro_containers(hc96, hc99, out_dir)
 
     with (out_dir / "index.jsonl").open("w", encoding="utf-8") as f:
         for row in rows:
