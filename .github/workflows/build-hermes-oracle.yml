@@ -76,7 +76,8 @@ jobs:
           printf 'print("ok-" + (40 + 2));\n' > /tmp/smoke.js
           "/tmp/out/${{ matrix.ver }}/hermesc" -emit-binary -out /tmp/smoke.hbc /tmp/smoke.js
           test "$( "/tmp/out/${{ matrix.ver }}/hermes" -b /tmp/smoke.hbc )" = "ok-42"
-          "/tmp/out/${{ matrix.ver }}/hbcdump" -pretty-disassemble /tmp/smoke.hbc | grep -q "Bytecode version number: ${{ matrix.ver_num }}"
+          "/tmp/out/${{ matrix.ver }}/hbcdump" -pretty-disassemble -c "disassemble;quit" /tmp/smoke.hbc > /tmp/smoke.hasm
+          grep -q "Bytecode version number: ${{ matrix.ver_num }}" /tmp/smoke.hasm
 
       - name: Upload ${{ matrix.ver }} static CLI binaries
         uses: actions/upload-artifact@v4
@@ -110,6 +111,7 @@ jobs:
           for v in v84 v89 v96; do
             cp -r "/tmp/tc-v1/$v" "/tmp/hermes-cli/$v"
           done
+          chmod 0755 /tmp/hermes-cli/v*/hermesc /tmp/hermes-cli/v*/hermes /tmp/hermes-cli/v*/hbcdump
           rm -rf /tmp/tc-v1-dl /tmp/tc-v1
 
       - name: Package & publish toolchain-hermes-v2 Release
