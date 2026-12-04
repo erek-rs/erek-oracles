@@ -64,33 +64,35 @@ compatibility with historical device runtimes. Profiles are `baseline` (`-O0`),
 
 ## Test contents
 
-The corpus includes all direct JS/TS source inputs under the selected upstream
-`bytecode`, `optimizer` and `type_extractor` suites, plus project fixtures covering
-arithmetic, branches/loops, closures, try/catch/finally, MUTF-8, literal arrays,
-accessors/inheritance, generators, enums, module exports/imports. Each source is
-compiled for all six versions and profiles when its declared compiler mode supports it.
-Tags identify `file`, `isa`, `ir` and feature coverage. This is a direct-use compiler
-corpus, not an assertion of complete ISA coverage.
+The corpus includes direct JS/TS source inputs across the selected upstream
+`ets_frontend/es2panda/test/{bytecode,optimizer,type_extractor,version_control}`
+and `compiler/{merge_hap,bytecodehar,sendable,annotations,interpreter}` suites,
+`ets_runtime/test/{executiontest,moduletest}` (including 110 deterministic
+`expect_output.txt` runtime-verified suites across all three optimization
+profiles plus multi-module `--merge-abc` bundles),
+`runtime_core/libabckit/tests/{ut,scenarios,clean_scenarios}` dynamic JS/TS
+instrumentation scenarios, and `runtime_core/disassembler/tests` dynamic inputs,
+alongside project fixtures covering arithmetic, branches/loops, closures,
+try/catch/finally, MUTF-8, literal arrays, accessors/inheritance, generators,
+enums, and module exports/imports.
 
-The corpus also contains a test262 P0 subset: arkcompiler's own curated CI list
-(`arkcompiler/ets_frontend/test262/CI_tests.txt`, 3,968 entries — 3,963 after deduplicating 5 repeats in the list itself) run against
-`tc39/test262` pinned at commit `747bed2e8aaafe8fdf2c65e8a10dd7ae64f66c47`,
-checked out as the `test262/` git submodule
-(BSD-3-Clause; the license text ships under `licenses/test262-LICENSE`, and the pin
-plus the verified git tree hash live in `upstream.lock.json`). Each test is
-preprocessed per upstream INTERPRETING rules: `harness/sta.js` and
-`harness/assert.js` are inlined and a single strict-mode pass is produced by
-prepending `"use strict";`. Tests needing more than that are counted skip buckets,
-never silent drops: `skipped-flags` (`raw`/`noStrict`), `skipped-module`,
-`skipped-async`, `skipped-includes` (any `includes:` beyond sta/assert) and
-`skipped-missing` (CI-list entries absent at the pinned commit). Compilable tests
-are built at `24.0.0.0`/`baseline` only, disassembled, and run once under
-`ark_js_vm` with the raw exit/stdout/stderr/timeout recorded
-(`runtime.status == "recorded"` — a behavior record, not a test262 conformance
-claim). es2abc rejections are expected-behavior signals: `negative.phase: parse`
-tests land in `expected-negative-parse` with an `agreement` field comparing the
-stderr error type against the declared one; other rejections land in
-`es2abc-cant`. Every bucket is counted in `corpus/summary.json`.
+The corpus also contains a widened `test262` subset: arkcompiler's curated CI list
+(`arkcompiler/ets_frontend/test262/CI_tests.txt`, 3,968 entries — 3,963 unique)
+run against `tc39/test262` pinned at commit
+`747bed2e8aaafe8fdf2c65e8a10dd7ae64f66c47` (`test262/` git submodule,
+BSD-3-Clause; license under `licenses/test262-LICENSE`). Legacy plain tests inline
+`harness/sta.js` and `harness/assert.js` under `"use strict";`; widened tests
+(`includes:`, `async`, `module`) incorporate upstream
+`es2panda/test/test262harness.js`, requested `harness/*.js` includes,
+`doneprintHandle.js` (`async`), and `--module` (`module`), yielding 3,533
+compiled `.abc` fixtures (`runtime.status == "recorded"`). Tests needing
+`raw`/`noStrict`/`CanBlock*` flags or absent at the pinned commit remain counted
+`skipped-*` buckets in `corpus/summary.json`.
+
+In addition, 128 upstream `.pa` assembly and boundary verifier inputs
+(`runtime_core/tests/{checked,regression}`, `disassembler/tests/*.pa`, and
+`tests/verifier-tests/*.pa`) are staged and exported under `pandasm/` with
+SHA-256 integrity verification in `pandasm/index.json`.
 
 Forty taint-analysis probes (`cases/probes/`, from abcd-rs `probes-taint`) and five
 `yield*` delegation fixtures (`cases/yield-star/`, from abcd-rs

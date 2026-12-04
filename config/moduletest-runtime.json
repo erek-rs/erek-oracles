@@ -1,0 +1,332 @@
+{
+  "allocatearraybuffer": {
+    "append_newline": true
+  },
+  "allocatesizeoverflow": {
+    "append_newline": false
+  },
+  "arrayEvery": {
+    "append_newline": false
+  },
+  "arrayFindIndexCase": {
+    "append_newline": true
+  },
+  "arrayPopCase": {
+    "append_newline": false
+  },
+  "arrayReverseCase": {
+    "append_newline": false
+  },
+  "arraySome": {
+    "append_newline": false
+  },
+  "arrayValuesCase": {
+    "append_newline": false
+  },
+  "arrayfind": {
+    "append_newline": false
+  },
+  "arrayfindindex": {
+    "append_newline": false
+  },
+  "arrayfindlastindex": {
+    "append_newline": false
+  },
+  "arrayflat": {
+    "append_newline": false
+  },
+  "arrayflatmap": {
+    "append_newline": false
+  },
+  "arrayforeach": {
+    "append_newline": false
+  },
+  "arraymap": {
+    "append_newline": false
+  },
+  "arraypop": {
+    "append_newline": false
+  },
+  "arrayprotochange": {
+    "append_newline": false
+  },
+  "arraypushproto": {
+    "append_newline": true
+  },
+  "arrayshift": {
+    "append_newline": false
+  },
+  "arrayspeciescreate": {
+    "append_newline": false
+  },
+  "arraysplice": {
+    "append_newline": false
+  },
+  "arrayspliceproto": {
+    "append_newline": true
+  },
+  "arrayspread": {
+    "append_newline": false
+  },
+  "arraytoreversed": {
+    "append_newline": false
+  },
+  "arrayunshiftproto": {
+    "append_newline": true
+  },
+  "arraywith": {
+    "append_newline": false
+  },
+  "assignproxy": {
+    "append_newline": false
+  },
+  "barrier": {
+    "append_newline": false
+  },
+  "bigint": {
+    "append_newline": false
+  },
+  "bindfunction": {
+    "append_newline": true
+  },
+  "bitwiseop": {
+    "append_newline": false
+  },
+  "call": {
+    "append_newline": false
+  },
+  "callframe": {
+    "append_newline": false
+  },
+  "changelistener": {
+    "append_newline": false
+  },
+  "changelistener2": {
+    "append_newline": false
+  },
+  "class": {
+    "append_newline": false
+  },
+  "concurrent": {
+    "append_newline": false
+  },
+  "createarray": {
+    "append_newline": false
+  },
+  "createobject": {
+    "append_newline": false
+  },
+  "custompromise": {
+    "append_newline": false
+  },
+  "dataproperty": {
+    "append_newline": false
+  },
+  "dataview": {
+    "append_newline": false
+  },
+  "datecompare": {
+    "append_newline": false
+  },
+  "definefield": {
+    "append_newline": false
+  },
+  "definefunc": {
+    "append_newline": false
+  },
+  "deleteobjproperty": {
+    "append_newline": false
+  },
+  "div": {
+    "append_newline": false
+  },
+  "dyninstruction": {
+    "append_newline": false
+  },
+  "ecmastringtable": {
+    "append_newline": false
+  },
+  "enum_cache_sendable": {
+    "append_newline": true
+  },
+  "equal": {
+    "append_newline": false
+  },
+  "errorcause": {
+    "append_newline": false
+  },
+  "exp": {
+    "append_newline": false
+  },
+  "flatten": {
+    "append_newline": false
+  },
+  "forawaitof": {
+    "append_newline": false
+  },
+  "forin": {
+    "append_newline": false
+  },
+  "forin_delete_property": {
+    "append_newline": false
+  },
+  "forin_dictionary_mode": {
+    "append_newline": false
+  },
+  "forin_empty_prototype": {
+    "append_newline": false
+  },
+  "forin_enum_cache": {
+    "append_newline": false
+  },
+  "forin_enum_cache_chain": {
+    "append_newline": true
+  },
+  "forin_non_empty_prototype": {
+    "append_newline": false
+  },
+  "forin_primitive": {
+    "append_newline": false
+  },
+  "forin_special_object": {
+    "append_newline": false
+  },
+  "fortest": {
+    "append_newline": false
+  },
+  "funcprotochangeobjectandnew": {
+    "append_newline": false
+  },
+  "functionapply": {
+    "append_newline": false
+  },
+  "generator": {
+    "append_newline": false
+  },
+  "getdeletedelementsat": {
+    "append_newline": false
+  },
+  "getiterator": {
+    "append_newline": false
+  },
+  "getunmappedargs": {
+    "append_newline": false
+  },
+  "global": {
+    "append_newline": false
+  },
+  "globalaccessor": {
+    "append_newline": false
+  },
+  "globalrecord": {
+    "append_newline": false
+  },
+  "globalthis": {
+    "append_newline": false
+  },
+  "helloworld": {
+    "append_newline": false
+  },
+  "icnotfoundtest": {
+    "append_newline": true
+  },
+  "includesindexof": {
+    "append_newline": false
+  },
+  "inline_property_literal": {
+    "append_newline": true
+  },
+  "instanceofic": {
+    "append_newline": false
+  },
+  "internstring": {
+    "append_newline": true
+  },
+  "mapset": {
+    "append_newline": false
+  },
+  "multiargs": {
+    "append_newline": false
+  },
+  "negintmin": {
+    "append_newline": false
+  },
+  "newobjdynrange": {
+    "append_newline": false
+  },
+  "newtaggedsubarray": {
+    "append_newline": false
+  },
+  "nextinternalslowpath": {
+    "append_newline": false
+  },
+  "number": {
+    "append_newline": false
+  },
+  "objectcloneproperties": {
+    "append_newline": false
+  },
+  "objectdefineproperties": {
+    "append_newline": false
+  },
+  "objectentries": {
+    "append_newline": false
+  },
+  "objectgetownproperty": {
+    "append_newline": false
+  },
+  "objecthasownproperty": {
+    "append_newline": false
+  },
+  "objectkeys": {
+    "append_newline": false
+  },
+  "objoperate": {
+    "append_newline": false
+  },
+  "objseal": {
+    "append_newline": false
+  },
+  "promise": {
+    "append_newline": false
+  },
+  "realm": {
+    "append_newline": true
+  },
+  "regexpflagd": {
+    "append_newline": false
+  },
+  "regressfunction": {
+    "append_newline": false
+  },
+  "regressmathmaxmin": {
+    "append_newline": false
+  },
+  "regressparseInt": {
+    "append_newline": false
+  },
+  "regressproxy": {
+    "append_newline": false
+  },
+  "sendablearray": {
+    "append_newline": false
+  },
+  "stack": {
+    "append_newline": false
+  },
+  "stringslice": {
+    "append_newline": true
+  },
+  "throwerrorrelease": {
+    "append_newline": false
+  },
+  "typedarrayrelease": {
+    "append_newline": false
+  },
+  "typedarrayslice": {
+    "append_newline": false
+  },
+  "weaktransitions": {
+    "append_newline": false
+  }
+}

@@ -102,6 +102,35 @@ def compile_one(source, output, version, profile, mode="script", cwd=None, extra
     return result
 
 
+def compile_merge_one(entries, output, version, profile, cwd=None, extra_args=None):
+    """Compile a multi-record --merge-abc fixture via an @filesInfo.txt manifest."""
+    versions = read_json(ROOT / "versions.json")
+    profiles = read_json(ROOT / "profiles.json")
+    output = Path(output).resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output.exists():
+        raise ValueError("output already exists: " + str(output))
+    base = Path(cwd).resolve() if cwd else ROOT / "corpus"
+    with tempfile.TemporaryDirectory(prefix="ark-merge-") as tmp:
+        info_path = Path(tmp) / "filesInfo.txt"
+        lines = []
+        for entry in entries:
+            rel_src = entry["source"]
+            abs_src = safe_path(base, rel_src)
+            lines.append("%s;%s;%s;%s;%s\n" % (
+                abs_src, entry["record"], entry["kind"], rel_src, entry.get("pkg", "entry")
+            ))
+        info_path.write_text("".join(lines))
+        args = versions[version] + profiles[profile] + ["--module", "--merge-abc"]
+        args += list(extra_args or [])
+        result = call("es2abc", args + ["--output=" + str(output), "@" + str(info_path)], cwd=cwd)
+    require_ok(result)
+    result["abc"] = inspect(output)
+    if result["abc"]["version"] != version:
+        raise ValueError("compiler emitted wrong version: " + str(result))
+    return result
+
+
 def selected(rows, version=None, case=None, profile=None):
     return [r for r in rows if (version is None or r["version"] == version)
             and (case is None or r["case"] == case)
@@ -164,9 +193,17 @@ def fixture_job(job):
         source = "sources/" + case["source"]
         if case["origin"].get("kind") == "test262":
             return (job["index"], test262_fixture(job, dest, rel, source), None)
-        c = compile_one(source, dest / "input.abc", v, profile,
-                        case.get("mode", "script"), cwd=corpus,
-                        extra_args=case.get("compile_args", []))
+        if "merge_entries" in case:
+            staged_entries = [
+                {**e, "source": "sources/" + e["source"]}
+                for e in case["merge_entries"]
+            ]
+            c = compile_merge_one(staged_entries, dest / "input.abc", v, profile,
+                                  cwd=corpus, extra_args=case.get("compile_args", []))
+        else:
+            c = compile_one(source, dest / "input.abc", v, profile,
+                            case.get("mode", "script"), cwd=corpus,
+                            extra_args=case.get("compile_args", []))
         d = call("ark_disasm", [dest / "input.abc", dest / "reference.pa"])
         require_ok(d)
         if not (dest / "reference.pa").stat().st_size:
@@ -179,6 +216,12 @@ def fixture_job(job):
                "pandasm_sha256": digest(dest / "reference.pa"),
                "compile": c, "disassemble": d,
                "runtime": {"status": "not-applicable", "reason": case.get("runtime_reason", "structural fixture")}}
+        if "merge_entries" in case:
+            row["merge_sources"] = [
+                {"path": "sources/" + e["source"],
+                 "sha256": digest(corpus / ("sources/" + e["source"]))}
+                for e in case["merge_entries"]
+            ]
         if "expected_stdout" in case:
             r = call("ark_js_vm", [dest / "input.abc"], cwd=corpus)
             require_ok(r)
@@ -293,6 +336,9 @@ def verify(root, execute=False):
         for field in ["source", "pandasm"]:
             if digest(safe_path(root, row[field])) != row[field + "_sha256"]:
                 raise ValueError("hash mismatch: " + row[field])
+        for ms in row.get("merge_sources", ()):
+            if digest(safe_path(root, ms["path"])) != ms["sha256"]:
+                raise ValueError("merge source hash mismatch: " + ms["path"])
         metadata = read_json(abc.parent / "metadata.json")
         if metadata != row:
             raise ValueError("metadata/index mismatch: " + str(abc))
@@ -301,6 +347,12 @@ def verify(root, execute=False):
             for field in ["exit_code", "stdout", "stderr", "timeout"]:
                 if actual[field] != row["runtime"][field]:
                     raise ValueError("runtime mismatch: " + str(abc))
+    pandasm_index = root / "pandasm/index.json"
+    if pandasm_index.is_file():
+        pa_root = root / "pandasm"
+        for item in read_json(pandasm_index)["files"]:
+            if digest(safe_path(pa_root, item["path"])) != item["sha256"]:
+                raise ValueError("pandasm hash mismatch: " + item["path"])
     return {"verified": len(rows), "execute": execute}
 
 
@@ -316,11 +368,15 @@ def export(dest, version=None, case=None, profile=None):
     for row in rows:
         if "abc" not in row:
             continue  # compile-failure records carry no artifacts to export
-        for rel in [row["source"], row["abc"], row["pandasm"],
-                    str(Path(row["abc"]).parent / "metadata.json")]:
+        rels = [row["source"], row["abc"], row["pandasm"],
+                str(Path(row["abc"]).parent / "metadata.json")]
+        rels.extend(ms["path"] for ms in row.get("merge_sources", ()))
+        for rel in rels:
             target = dest / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(safe_path(corpus, rel), target)
+    if version is None and case is None and profile is None and (corpus / "pandasm").is_dir():
+        shutil.copytree(corpus / "pandasm", dest / "pandasm")
     for name in ["build-info.json", "versions.json", "profiles.json"]:
         shutil.copyfile(corpus / name, dest / name)
     shutil.copytree(ROOT / "licenses", dest / "licenses")

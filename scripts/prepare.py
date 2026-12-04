@@ -130,15 +130,29 @@ def read_ci_names(ci_list):
 
 def stage_test262(checkout, tree, frontend, sources, cases):
     """Stage the arkcompiler CI_tests.txt subset of test262, preprocessed per
-    INTERPRETING.md: sta.js + assert.js inlined, single strict-mode pass.
-    Tests needing more (extra includes, async, module, raw/noStrict) become
-    counted skip entries, never silent drops."""
+    INTERPRETING.md and upstream es2panda/test/test262util.py:
+    - Legacy plain tests (no extra includes, non-async, script mode, no $262
+      reference) keep the exact sta.js + assert.js strict preamble for bit-exact
+      continuity with corpus-abc-v1.
+    - Widened tests (includes, async, module, or $262 host hooks) prepend
+      es2panda/test/test262harness.js, inline requested harness/*.js files
+      (plus doneprintHandle.js for async), and compile in --module mode when
+      flagged `module`.
+    Tests needing raw/noStrict/CanBlock* become counted skip entries."""
     ci_list = frontend / "test262/CI_tests.txt"
     if not ci_list.exists():
         raise ValueError("missing test262 CI list: " + str(ci_list))
+    harness_262_path = frontend / "es2panda/test/test262harness.js"
+    if not harness_262_path.is_file():
+        raise ValueError("missing test262harness.js: " + str(harness_262_path))
+    harness_262_raw = harness_262_path.read_text()
+    harness_262 = harness_262_raw.replace("$SOURCE", json.dumps(harness_262_raw))
+    sta_txt = (checkout / "harness/sta.js").read_text()
+    assert_txt = (checkout / "harness/assert.js").read_text()
+    done_txt = (checkout / "harness/doneprintHandle.js").read_text()
+    legacy_harness = '"use strict";\n' + sta_txt + "\n" + assert_txt + "\n"
+
     names = read_ci_names(ci_list)
-    harness = '"use strict";\n' + (checkout / "harness/sta.js").read_text() + "\n" \
-        + (checkout / "harness/assert.js").read_text() + "\n"
     for name in names:
         source = checkout / "test" / name
         cid = "test262/" + (name[:-3] if name.endswith(".js") else name)
@@ -158,14 +172,9 @@ def stage_test262(checkout, tree, frontend, sources, cases):
         negative = meta.get("negative") or None
         if negative is not None and not isinstance(negative, dict):
             raise ValueError("unexpected negative block in " + name)
-        if "raw" in flags or "noStrict" in flags:
+        if ("raw" in flags or "noStrict" in flags
+                or "CanBlockIsFalse" in flags or "CanBlockIsTrue" in flags):
             skip = "flags"
-        elif "module" in flags:
-            skip = "module"
-        elif "async" in flags:
-            skip = "async"
-        elif includes:
-            skip = "includes"
         else:
             skip = None
         case = {"id": cid, "tags": ["test262", name.split("/", 1)[0]],
@@ -175,17 +184,43 @@ def stage_test262(checkout, tree, frontend, sources, cases):
         if skip:
             case["skip"] = skip
         else:
+            is_mod = "module" in flags
+            is_async = "async" in flags
             case["source"] = "test262/" + name
             case["versions"] = ["24.0.0.0"]
             case["profiles"] = ["baseline"]
             case["runtime_reason"] = "test262 raw behavior record"
+            if is_mod:
+                case["mode"] = "module"
             dest = sources / "test262" / name
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(harness + text)
+            if not includes and not is_async and not is_mod and "$262" not in text:
+                dest.write_text(legacy_harness + text)
+            else:
+                parts = []
+                if not is_mod:
+                    parts.append('"use strict";')
+                parts.append(harness_262)
+                parts.append(sta_txt)
+                parts.append(assert_txt)
+                for inc in includes:
+                    if inc in ("sta.js", "assert.js", "doneprintHandle.js"):
+                        continue
+                    inc_path = checkout / "harness" / inc
+                    if not inc_path.is_file():
+                        raise ValueError("missing test262 harness include %s for %s" % (inc, name))
+                    parts.append(inc_path.read_text())
+                if is_async:
+                    parts.append(done_txt)
+                parts.append(text)
+                dest.write_text("\n".join(parts))
         cases.append(case)
     return {"commit": TEST262_COMMIT, "tree": tree,
             "ci_list": "arkcompiler/ets_frontend/test262/CI_tests.txt",
-            "ci_list_sha256": sha(ci_list), "tests": len(names)}
+            "ci_list_sha256": sha(ci_list),
+            "harness": "arkcompiler/ets_frontend/es2panda/test/test262harness.js",
+            "harness_sha256": sha(harness_262_path),
+            "tests": len(names)}
 
 
 def main():
@@ -273,10 +308,326 @@ def main():
             case["expected_stdout"] = expected.read_text()
             case["origin"]["expected_path"] = "es2panda/test/" + entry["expected_file"]
         cases.append(case)
+
+    def has_esm_syntax(txt):
+        return any(
+            line.lstrip().startswith(("import ", "export "))
+            for line in txt.splitlines()
+        )
+
+    def infer_file_mode(path_obj, txt, bgn_txt=""):
+        if ("is_commonjs = true" in bgn_txt or "commonjs" in str(path_obj).lower()) and not has_esm_syntax(txt):
+            return "commonjs"
+        if ("is_module = true" in bgn_txt or path_obj.suffix == ".ts" or has_esm_syntax(txt)):
+            return "module"
+        return "script"
+
+    # P0.1: arkcompiler/ets_runtime/test/moduletest/
+    # Two dirs (`async`, `inline_property`) trigger an upstream `ark_disasm`
+    # `UNREACHABLE()` SIGABRT (-6) when generating `reference.pa`.
+    mt_upstream_disasm_skip = {"async", "inline_property"}
+    mt_runtime = json.loads((REPO / "config/moduletest-runtime.json").read_text())
+    mt_root = oh / "arkcompiler/ets_runtime/test/moduletest"
+    for d in sorted(p for p in mt_root.iterdir() if p.is_dir()):
+        if d.name in mt_upstream_disasm_skip:
+            continue
+        srcs = sorted(
+            p for p in d.rglob("*")
+            if p.is_file() and p.suffix in (".js", ".ts") and not p.name.endswith(".d.ts")
+        )
+        if not srcs:
+            continue
+        bgn_path = d / "BUILD.gn"
+        bgn_txt = bgn_path.read_text(errors="replace") if bgn_path.is_file() else ""
+        for s in srcs:
+            rel_s = "ets_runtime/test/moduletest/" + str(s.relative_to(mt_root))
+            files[rel_s] = sha(s)
+            source_locations[rel_s] = s
+        prefer_exts = (".ts", ".js") if 'src_postfix = "ts"' in bgn_txt else (".js", ".ts")
+        primary = next(
+            (d / (d.name + ext) for ext in prefer_exts if (d / (d.name + ext)).is_file()),
+            srcs[0],
+        )
+        rel_primary = "ets_runtime/test/moduletest/" + str(primary.relative_to(mt_root))
+        ptxt = primary.read_text(errors="replace")
+        extra_args = []
+        if "--enable-annotations" in bgn_txt or "@" in ptxt:
+            extra_args.append("--enable-annotations")
+        if d.name == "callthisrangewithname":
+            extra_args.append("--enable-callable-name")
+        mt_case = {
+            "id": "upstream/" + str(Path(rel_primary).with_suffix("")),
+            "source": "upstream/" + rel_primary,
+            "versions": ["24.0.0.0"],
+            "origin": {
+                "kind": "upstream",
+                "component": "ets_runtime",
+                "revision": revisions["ets_runtime"],
+                "path": rel_primary,
+                "license": "Apache-2.0",
+            },
+        }
+        if extra_args:
+            mt_case["compile_args"] = list(extra_args)
+        distinct_recs = len({str(s.relative_to(d).with_suffix("")) for s in srcs}) == len(srcs)
+        is_explicit_merge = (
+            len(srcs) > 1
+            and distinct_recs
+            and ("is_merge_abc = true" in bgn_txt or (d / "merge.txt").is_file() or "module_list" in bgn_txt)
+        )
+        if is_explicit_merge:
+            merge_entries = []
+            need_anno = "--enable-annotations" in extra_args
+            for s in srcs:
+                rel_s = "ets_runtime/test/moduletest/" + str(s.relative_to(mt_root))
+                stxt = s.read_text(errors="replace")
+                if "@" in stxt:
+                    need_anno = True
+                fmode = infer_file_mode(s, stxt, bgn_txt)
+                rec = str(s.relative_to(d).with_suffix("")).replace("\\", "/")
+                merge_entries.append({
+                    "source": "upstream/" + rel_s,
+                    "record": rec,
+                    "kind": "commonjs" if fmode == "commonjs" else "esm",
+                    "pkg": d.name,
+                })
+            if need_anno and "--enable-annotations" not in extra_args:
+                mt_case["compile_args"] = list(extra_args) + ["--enable-annotations"]
+            mt_case["merge_entries"] = merge_entries
+            mt_case["profiles"] = ["baseline"]
+            mt_case["tags"] = ["moduletest", "merge-abc", "upstream"]
+            mt_case["runtime_reason"] = "Multi-module moduletest bundle; structural/CFG/rewrite fixture."
+        elif len(srcs) == 1 and d.name in mt_runtime:
+            exp_file = d / "expect_output.txt"
+            exp_rel = "ets_runtime/test/moduletest/" + d.name + "/expect_output.txt"
+            files[exp_rel] = sha(exp_file)
+            exp_txt = "".join(exp_file.read_text(errors="replace").splitlines(True)[13:])
+            if mt_runtime[d.name].get("append_newline"):
+                exp_txt += "\n"
+            mt_case["mode"] = infer_file_mode(primary, ptxt, bgn_txt)
+            mt_case["profiles"] = ["baseline", "debug-info", "optimized"]
+            mt_case["tags"] = ["moduletest", "runtime", "upstream"]
+            mt_case["expected_stdout"] = exp_txt
+            mt_case["origin"]["expected_path"] = exp_rel
+        else:
+            mt_case["mode"] = infer_file_mode(primary, ptxt, bgn_txt)
+            if mt_case["mode"] == "module" and "is_merge_abc = true" in bgn_txt:
+                mt_case["compile_args"] = extra_args + ["--merge-abc"]
+            mt_case["profiles"] = ["baseline"]
+            mt_case["tags"] = ["moduletest", "upstream"]
+            mt_case["runtime_reason"] = (
+                "Upstream moduletest requiring host ArkTools/assert/ICU flags or intentional error; structural fixture."
+            )
+        cases.append(mt_case)
+
+    # P0.2: arkcompiler/runtime_core/libabckit/tests/{ut,scenarios,clean_scenarios}/
+    abckit_root = oh / "arkcompiler/runtime_core/libabckit/tests"
+    abckit_skip = {"ut/isa/isa_dynamic/async/asyncuseconcurrent_dynamic.js"}
+    for sub in ["ut", "scenarios", "clean_scenarios"]:
+        sub_dir = abckit_root / sub
+        for s in sorted(sub_dir.rglob("*")):
+            if not s.is_file() or s.suffix not in (".js", ".ts") or s.name.endswith(".d.ts"):
+                continue
+            sub_rel = str(s.relative_to(abckit_root))
+            if sub_rel in abckit_skip:
+                continue
+            rel_s = "runtime_core/libabckit/tests/" + sub_rel
+            files[rel_s] = sha(s)
+            source_locations[rel_s] = s
+            stxt = s.read_text(errors="replace")
+            fmode = infer_file_mode(s, stxt)
+            cargs = []
+            if fmode == "module":
+                cargs.append("--merge-abc")
+            if "@" in stxt:
+                cargs.append("--enable-annotations")
+            ab_case = {
+                "id": "upstream/" + str(Path(rel_s).with_suffix("")),
+                "source": "upstream/" + rel_s,
+                "versions": ["24.0.0.0"],
+                "profiles": ["baseline"],
+                "mode": fmode,
+                "tags": ["libabckit", sub, "upstream"],
+                "origin": {
+                    "kind": "upstream",
+                    "component": "runtime_core",
+                    "revision": revisions["runtime_core"],
+                    "path": "libabckit/tests/" + sub_rel,
+                    "license": "Apache-2.0",
+                },
+                "runtime_reason": "Upstream libabckit dynamic instrumentation fixture.",
+            }
+            if cargs:
+                ab_case["compile_args"] = cargs
+            cases.append(ab_case)
+
+    dyn_scenarios = abckit_root / "clean_scenarios/c_api/dynamic"
+    if dyn_scenarios.is_dir():
+        for sc_dir in sorted(p for p in dyn_scenarios.iterdir() if p.is_dir()):
+            mod_dir = sc_dir / "modules"
+            if not mod_dir.is_dir():
+                continue
+            sc_srcs = sorted(
+                p for p in sc_dir.rglob("*")
+                if p.is_file() and p.suffix in (".js", ".ts") and not p.name.endswith(".d.ts")
+            )
+            if len(sc_srcs) < 2:
+                continue
+            entry_src = next(
+                (p for p in sc_srcs if p.parent == sc_dir),
+                sc_srcs[0],
+            )
+            rel_entry = "runtime_core/libabckit/tests/" + str(entry_src.relative_to(abckit_root))
+            merge_entries = []
+            need_anno = False
+            for p in sc_srcs:
+                rel_p = "runtime_core/libabckit/tests/" + str(p.relative_to(abckit_root))
+                ptxt = p.read_text(errors="replace")
+                if "@" in ptxt:
+                    need_anno = True
+                fmode = infer_file_mode(p, ptxt)
+                rec = str(p.relative_to(sc_dir).with_suffix("")).replace("\\", "/")
+                merge_entries.append({
+                    "source": "upstream/" + rel_p,
+                    "record": rec,
+                    "kind": "commonjs" if fmode == "commonjs" else "esm",
+                    "pkg": sc_dir.name,
+                })
+            sc_case = {
+                "id": "upstream/runtime_core/libabckit/tests/clean_scenarios/c_api/dynamic/" + sc_dir.name + "/bundle",
+                "source": "upstream/" + rel_entry,
+                "merge_entries": merge_entries,
+                "versions": ["24.0.0.0"],
+                "profiles": ["baseline"],
+                "tags": ["libabckit", "clean_scenarios", "merge-abc", "upstream"],
+                "origin": {
+                    "kind": "upstream",
+                    "component": "runtime_core",
+                    "revision": revisions["runtime_core"],
+                    "path": "libabckit/tests/" + str(entry_src.relative_to(abckit_root)),
+                    "license": "Apache-2.0",
+                },
+                "runtime_reason": "Multi-module libabckit clean_scenario bundle.",
+            }
+            if need_anno:
+                sc_case["compile_args"] = ["--enable-annotations"]
+            cases.append(sc_case)
+
+    # P1.3: arkcompiler/runtime_core/disassembler/tests/ (.js/.ts + sourceLang bundle)
+    dis_root = oh / "arkcompiler/runtime_core/disassembler/tests"
+    for s in sorted(dis_root.rglob("*")):
+        if not s.is_file() or s.suffix not in (".js", ".ts") or s.name.endswith(".d.ts"):
+            continue
+        sub_rel = str(s.relative_to(dis_root))
+        rel_s = "runtime_core/disassembler/tests/" + sub_rel
+        files[rel_s] = sha(s)
+        source_locations[rel_s] = s
+        stxt = s.read_text(errors="replace")
+        cargs = []
+        if sub_rel.startswith(("annotations/", "sourceLang/")):
+            fmode = "module"
+            cargs = ["--enable-annotations", "--merge-abc"]
+        elif "etsImplements" in sub_rel:
+            fmode = "module"
+            cargs = ["--enable-ets-implements"]
+        elif sub_rel.startswith(("module/", "ts/")) or has_esm_syntax(stxt):
+            fmode = "module"
+            cargs = ["--merge-abc"]
+        else:
+            fmode = "script"
+        dis_case = {
+            "id": "upstream/" + str(Path(rel_s).with_suffix("")),
+            "source": "upstream/" + rel_s,
+            "versions": ["24.0.0.0"],
+            "profiles": ["baseline"],
+            "mode": fmode,
+            "tags": ["disassembler", "file", "upstream"],
+            "origin": {
+                "kind": "upstream",
+                "component": "runtime_core",
+                "revision": revisions["runtime_core"],
+                "path": "disassembler/tests/" + sub_rel,
+                "license": "Apache-2.0",
+            },
+            "runtime_reason": "Upstream disassembler metadata/annotation/module fixture.",
+        }
+        if cargs:
+            dis_case["compile_args"] = cargs
+        cases.append(dis_case)
+
+    # P1.4: arkcompiler/ets_frontend/es2panda/test/compiler/{merge_hap,bytecodehar,sendable,annotations,interpreter}
+    comp_root = test / "compiler"
+    for sub in ["merge_hap", "bytecodehar", "sendable", "annotations", "interpreter"]:
+        sub_dir = comp_root / sub
+        for s in sorted(sub_dir.rglob("*")):
+            if (not s.is_file() or s.suffix not in (".js", ".ts")
+                    or s.name.endswith(".d.ts") or "-expected" in s.stem):
+                continue
+            rel_s = str(s.relative_to(test))
+            files[rel_s] = sha(s)
+            source_locations[rel_s] = s
+            stxt = s.read_text(errors="replace")
+            cargs = []
+            if "@" in stxt or sub == "annotations":
+                cargs.append("--enable-annotations")
+            if "commonjs" in rel_s.lower() and not has_esm_syntax(stxt):
+                fmode = "commonjs"
+            elif sub == "sendable":
+                fmode = "module"
+            elif s.suffix == ".ts" or sub in ("merge_hap", "bytecodehar", "annotations") or has_esm_syntax(stxt):
+                fmode = "module"
+                if sub in ("merge_hap", "bytecodehar"):
+                    cargs.append("--merge-abc")
+            else:
+                fmode = "script"
+            comp_case = {
+                "id": "upstream/" + str(Path(rel_s).with_suffix("")),
+                "source": "upstream/" + rel_s,
+                "versions": ["24.0.0.0"],
+                "mode": fmode,
+                "tags": ["compiler", sub, "upstream"],
+                "origin": {
+                    "kind": "upstream",
+                    "component": "ets_frontend",
+                    "revision": revisions["ets_frontend"],
+                    "path": "es2panda/test/" + rel_s,
+                    "license": "Apache-2.0",
+                },
+            }
+            if cargs:
+                comp_case["compile_args"] = cargs
+            exp_file = s.with_name(s.stem + "-expected.txt")
+            if sub in ("interpreter", "sendable") and exp_file.is_file():
+                exp_rel = str(exp_file.relative_to(test))
+                files[exp_rel] = sha(exp_file)
+                comp_case["profiles"] = ["baseline", "debug-info", "optimized"]
+                comp_case["expected_stdout"] = exp_file.read_text()
+                comp_case["origin"]["expected_path"] = "es2panda/test/" + exp_rel
+            else:
+                comp_case["profiles"] = ["baseline"]
+                comp_case["runtime_reason"] = "Upstream es2panda compiler structural fixture."
+            cases.append(comp_case)
+
+    # Collect all upstream .pa assembly & verifier-tests inputs for lock & staging.
+    pandasm_sources = []
+    for pa_category, pa_root in [
+        ("checked", oh / "arkcompiler/runtime_core/tests/checked"),
+        ("regression", oh / "arkcompiler/runtime_core/tests/regression"),
+        ("disassembler", oh / "arkcompiler/runtime_core/disassembler/tests"),
+        ("verifier-tests", oh / "arkcompiler/runtime_core/tests/verifier-tests"),
+    ]:
+        for pa_src in sorted(pa_root.rglob("*.pa")):
+            pa_rel = str(pa_src.relative_to(oh / "arkcompiler"))
+            pandasm_sources.append((pa_category, pa_rel, pa_src))
+    pandasm_hashes = {pa_rel: sha(pa_src) for _, pa_rel, pa_src in pandasm_sources}
+
     checkout, test262_tree = verify_test262()
     ci_list = frontend / "test262/CI_tests.txt"
     if not ci_list.exists():
         raise ValueError("missing test262 CI list: " + str(ci_list))
+    harness_262_path = frontend / "es2panda/test/test262harness.js"
+    if not harness_262_path.is_file():
+        raise ValueError("missing test262harness.js: " + str(harness_262_path))
     ci_names = read_ci_names(ci_list)
     ids = [c["id"] for c in cases]
     if len(ids) != len(set(ids)):
@@ -285,10 +636,14 @@ def main():
     previous = json.loads(lock_path.read_text()) if lock_path.exists() else {}
     lock = {"manifest_tag": previous.get("manifest_tag", MANIFEST_TAG_DEFAULT),
             "revisions": revisions, "selected_files_sha256": files,
+            "pandasm_files_sha256": pandasm_hashes,
             "isa_sha256": sha(oh / "arkcompiler/runtime_core/isa/isa.yaml"),
             "test262": {"commit": TEST262_COMMIT, "tree": test262_tree,
                         "ci_list": "arkcompiler/ets_frontend/test262/CI_tests.txt",
-                        "ci_list_sha256": sha(ci_list), "tests": len(ci_names)}}
+                        "ci_list_sha256": sha(ci_list),
+                        "harness": "arkcompiler/ets_frontend/es2panda/test/test262harness.js",
+                        "harness_sha256": sha(harness_262_path),
+                        "tests": len(ci_names)}}
     if args.update_lock:
         write(lock_path, lock)
     elif not lock_path.exists() or json.loads(lock_path.read_text()) != lock:
@@ -328,15 +683,13 @@ def main():
     pandasm = stage / "pandasm"
     pandasm.mkdir()
     pandasm_index = []
-    for root in [oh / "arkcompiler/runtime_core/tests/checked",
-                 oh / "arkcompiler/runtime_core/tests/regression"]:
-        for source in sorted(root.rglob("*.pa")):
-            rel = str(source.relative_to(oh / "arkcompiler"))
-            dst = pandasm / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, dst)
-            pandasm_index.append({"path": rel, "sha256": sha(source),
-                                  "origin": "runtime_core", "license": "Apache-2.0"})
+    for pa_category, rel, source in pandasm_sources:
+        dst = pandasm / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, dst)
+        pandasm_index.append({"path": rel, "sha256": pandasm_hashes[rel],
+                              "category": pa_category,
+                              "origin": "runtime_core", "license": "Apache-2.0"})
     write(pandasm / "index.json", {"schema_version": 1, "files": pandasm_index})
     # Wild OHOS system-image haps: prebuilt packages staged verbatim —
     # they ARE the artifact (no compilation). Manifest sha256s are
