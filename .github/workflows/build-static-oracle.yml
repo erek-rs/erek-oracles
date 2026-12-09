@@ -71,9 +71,56 @@ jobs:
 
           ln -sfn /tmp/ohos-static/ets_frontend/ets2panda /tmp/ohos-static/runtime_core/static_core/tools/es2panda
 
-          # Rewrite gitcode.com/openharmony mirrors to github.com/openharmony for fast, reliable GitHub Actions cloning.
+          # Rewrite gitcode.com/openharmony mirrors to github.com/openharmony and patch
+          # `clone_repository` to use `--depth 1` commit fetch (both 10x faster and able to
+          # fetch commits on non-default GitHub refs such as `third_party_libxml2@c10a7d6a`).
           sed -i 's|https://gitcode.com/openharmony/|https://github.com/openharmony/|g' \
             /tmp/ohos-static/runtime_core/static_core/scripts/third-party-lists/public
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("/tmp/ohos-static/runtime_core/static_core/scripts/install-third-party")
+          src = p.read_text(encoding="utf-8")
+          old_fn = """function clone_repository() {
+              local lib_repo="$1"
+              local lib_dir="$2"
+
+              for i in `seq 1 $NUM_CLONE_ATTEMPTS`
+              do
+                  echo "$MSG_PREFIX Cloning $lib_dir, attempt $i / $NUM_CLONE_ATTEMPTS"
+                  GIT_SSL_NO_VERIFY=true git clone --verbose "$lib_repo" "$lib_dir" || continue
+
+                  pushd "$lib_dir"
+                      git checkout "$commit_id"
+                  popd
+                  return
+              done
+
+              echo "$MSG_PREFIX Failed to clone $lib_dir"
+              exit 1
+          }""".replace("\n          ", "\n")
+          new_fn = """function clone_repository() {
+              local lib_repo="$1"
+              local lib_dir="$2"
+
+              for i in `seq 1 $NUM_CLONE_ATTEMPTS`
+              do
+                  echo "$MSG_PREFIX Shallow-fetching $lib_dir @ $commit_id, attempt $i / $NUM_CLONE_ATTEMPTS"
+                  rm -rf "$lib_dir"
+                  mkdir -p "$lib_dir"
+                  git init -q "$lib_dir"
+                  git -C "$lib_dir" remote add origin "$lib_repo"
+                  GIT_SSL_NO_VERIFY=true git -C "$lib_dir" fetch --depth 1 origin "$commit_id" || continue
+                  git -C "$lib_dir" checkout -q FETCH_HEAD
+                  return
+              done
+
+              echo "$MSG_PREFIX Failed to clone $lib_dir"
+              exit 1
+          }""".replace("\n          ", "\n")
+          assert old_fn in src, "expected clone_repository body in install-third-party"
+          p.write_text(src.replace(old_fn, new_fn, 1), encoding="utf-8")
+          PY
           /tmp/ohos-static/runtime_core/static_core/scripts/install-third-party
 
       - name: Build static_core CLI binaries & etsstdlib.abc
