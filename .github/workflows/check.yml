@@ -8,5 +8,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests -v
-      - run: python3 -m py_compile app/arktest.py scripts/prepare.py scripts/smoke.py hbc/build_hbc_oracles.py
+      - run: python3 -m py_compile app/arktest.py scripts/prepare.py scripts/smoke.py hbc/build_hbc_oracles.py static_core/build_static_oracles.py
       - run: bash -n scripts/build-ark-toolchain.sh

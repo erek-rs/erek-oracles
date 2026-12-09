@@ -1,0 +1,19 @@
+# Reproducible OpenHarmony ArkTS 1.2 (`static_core` 0.1.0.7 + `ets2panda`) Linux x64 CLI toolchain lock (`#69`).
+# Matches the pinned `vendor/UPSTREAM.toml` (`OpenHarmony-v7.0-Release`) revisions in `erek-rs/erek`.
+
+schema_version = 1
+license = "Apache-2.0"
+release_tag = "OpenHarmony-v7.0-Release"
+bytecode_version = "0.1.0.7"
+
+[revisions]
+arkcompiler_runtime_core = "4fba38ecc7a9264159a60a87048af831932f2c21"
+arkcompiler_ets_frontend = "de435fc5934576adedb9f07fc06b208aacf4defc"
+
+[artifacts]
+toolchain_release = "toolchain-static-v1"
+toolchain_archive = "static-core-cli-linux-x64-v1.tar.zst"
+corpus_release = "corpus-static-v1"
+corpus_archive = "corpus-static-v1.tar.zst"
+binaries = ["es2panda", "ets2panda", "ark", "ark_disasm", "ark_asm", "verifier", "ark_verifier"]
+stdlib = "plugins/ets/etsstdlib.abc"

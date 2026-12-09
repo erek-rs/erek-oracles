@@ -1,0 +1,163 @@
+name: build-static-oracle
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'static_core/**'
+      - '.github/workflows/build-static-oracle.yml'
+
+permissions:
+  contents: write
+
+env:
+  RUNTIME_CORE_COMMIT: 4fba38ecc7a9264159a60a87048af831932f2c21
+  ETS_FRONTEND_COMMIT: de435fc5934576adedb9f07fc06b208aacf4defc
+  DYN_TOOLCHAIN_TAG: toolchain-ohos-7.0
+  DYN_TOOLCHAIN_ARCHIVE: ark-toolchain-ohos-7.0-linux-x64.tar.zst
+  STATIC_TOOLCHAIN_TAG: toolchain-static-v1
+  STATIC_TOOLCHAIN_ARCHIVE: static-core-cli-linux-x64-v1.tar.zst
+  STATIC_CORPUS_TAG: corpus-static-v1
+  STATIC_CORPUS_ARCHIVE: corpus-static-v1.tar.zst
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android || true
+          df -h
+
+      - name: Checkout erek-oracles
+        uses: actions/checkout@v4
+
+      - name: Install Ubuntu 22.04 build dependencies & Panda Python venv
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake g++-11 make ninja-build ruby ccache \
+            clang-14 lld-14 llvm-14 libc++-14-dev libc++abi-14-dev \
+            libdwarf-dev zlib1g-dev patchelf zstd curl git ca-certificates \
+            python3 python3-pip python3-venv python3-setuptools xz-utils unzip
+          python3 -m venv "$HOME/.venv-panda"
+          "$HOME/.venv-panda/bin/pip" install --no-cache-dir \
+            pip==24.0 setuptools==68.1.2 \
+            Jinja2==3.1.2 MarkupSafe==2.1.1 jinja2-cli==0.8.2 \
+            PyYaml==6.0.1 tqdm==4.64.0 python-dotenv==0.20.0 \
+            pytz==2025.2 ruamel.yaml==0.18.14 jsonschema
+          echo "$HOME/.venv-panda/bin" >> "$GITHUB_PATH"
+          echo "VENV_DIR=$HOME/.venv-panda" >> "$GITHUB_ENV"
+
+      - name: Fetch locked OpenHarmony static_core + ets2panda & third-party deps
+        run: |
+          set -euo pipefail
+          git config --global user.name "erek-oracles-builder"
+          git config --global user.email "noreply@erek-rs.github.io"
+
+          mkdir -p /tmp/ohos-static/runtime_core /tmp/ohos-static/ets_frontend
+          git init -q /tmp/ohos-static/runtime_core
+          git -C /tmp/ohos-static/runtime_core fetch --depth 1 https://github.com/openharmony/arkcompiler_runtime_core.git "$RUNTIME_CORE_COMMIT"
+          git -C /tmp/ohos-static/runtime_core checkout -q FETCH_HEAD
+          test "$(git -C /tmp/ohos-static/runtime_core rev-parse HEAD)" = "$RUNTIME_CORE_COMMIT"
+
+          git init -q /tmp/ohos-static/ets_frontend
+          git -C /tmp/ohos-static/ets_frontend fetch --depth 1 https://github.com/openharmony/arkcompiler_ets_frontend.git "$ETS_FRONTEND_COMMIT"
+          git -C /tmp/ohos-static/ets_frontend checkout -q FETCH_HEAD
+          test "$(git -C /tmp/ohos-static/ets_frontend rev-parse HEAD)" = "$ETS_FRONTEND_COMMIT"
+
+          ln -sfn /tmp/ohos-static/ets_frontend/ets2panda /tmp/ohos-static/runtime_core/static_core/tools/es2panda
+
+          # Rewrite gitcode.com/openharmony mirrors to github.com/openharmony for fast, reliable GitHub Actions cloning.
+          sed -i 's|https://gitcode.com/openharmony/|https://github.com/openharmony/|g' \
+            /tmp/ohos-static/runtime_core/static_core/scripts/third-party-lists/public
+          /tmp/ohos-static/runtime_core/static_core/scripts/install-third-party
+
+      - name: Build static_core CLI binaries & etsstdlib.abc
+        run: |
+          set -euo pipefail
+          cmake -B /tmp/static-build -S /tmp/ohos-static/runtime_core/static_core -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain/host_clang_14.cmake \
+            -DPANDA_WITH_ETS=ON \
+            -DPANDA_WITH_ECMASCRIPT=OFF \
+            -DPANDA_WITH_TESTS=OFF \
+            -DPANDA_WITH_BENCHMARKS=OFF
+          ninja -C /tmp/static-build -j "$(nproc)" \
+            es2panda etsstdlib ark ark_disasm ark_asm verifier
+
+      - name: Package & publish toolchain-static-v1 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rel-tc
+          python3 static_core/build_static_oracles.py package-toolchain \
+            --build-dir /tmp/static-build \
+            --static-core-dir /tmp/ohos-static/runtime_core/static_core \
+            --out "/tmp/rel-tc/$STATIC_TOOLCHAIN_ARCHIVE"
+          (cd /tmp/rel-tc && sha256sum "$STATIC_TOOLCHAIN_ARCHIVE" > SHA256SUMS)
+          cat /tmp/rel-tc/SHA256SUMS
+
+          if gh release view "$STATIC_TOOLCHAIN_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$STATIC_TOOLCHAIN_TAG" \
+              "/tmp/rel-tc/$STATIC_TOOLCHAIN_ARCHIVE" \
+              "/tmp/rel-tc/SHA256SUMS" \
+              --clobber \
+              --repo "${{ github.repository }}"
+          else
+            gh release create "$STATIC_TOOLCHAIN_TAG" \
+              "/tmp/rel-tc/$STATIC_TOOLCHAIN_ARCHIVE" \
+              "/tmp/rel-tc/SHA256SUMS" \
+              --repo "${{ github.repository }}" \
+              --title "OpenHarmony ArkTS 1.2 Static Core Host Linux x64 CLI Toolchain (0.1.0.7)" \
+              --notes "Deterministic Apache-2.0 relocatable Linux x64 static_core 0.1.0.7 CLI bundle (ets2panda/es2panda, ark, ark_disasm, ark_asm, ark_verifier/verifier, etsstdlib.abc) built from arkcompiler_runtime_core@$RUNTIME_CORE_COMMIT + arkcompiler_ets_frontend@$ETS_FRONTEND_COMMIT."
+          fi
+
+      - name: Build & publish corpus-static-v1 Release (from extracted relocatable CLI)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Delete `/tmp/static-build` first to prove `static-core-cli-linux-x64-v1.tar.zst` has zero build-path leaks!
+          rm -rf /tmp/static-build
+
+          mkdir -p /tmp/static-cli /tmp/dyn-dl /tmp/dyn-cli /tmp/rel-corpus
+          tar --zstd -xf "/tmp/rel-tc/$STATIC_TOOLCHAIN_ARCHIVE" -C /tmp/static-cli
+
+          gh release download "$DYN_TOOLCHAIN_TAG" \
+            --repo "${{ github.repository }}" \
+            --pattern "$DYN_TOOLCHAIN_ARCHIVE" \
+            --dir /tmp/dyn-dl
+          tar --zstd -xf "/tmp/dyn-dl/$DYN_TOOLCHAIN_ARCHIVE" -C /tmp/dyn-cli
+          rm -rf /tmp/dyn-dl
+
+          export LD_LIBRARY_PATH="/tmp/dyn-cli/lib:${LD_LIBRARY_PATH:-}"
+          python3 static_core/build_static_oracles.py build-corpus \
+            --static-cli-dir /tmp/static-cli \
+            --es2abc-bin /tmp/dyn-cli/bin/es2abc \
+            --ets-tests-dir /tmp/ohos-static/ets_frontend/ets2panda/test/runtime/ets \
+            --out-dir /tmp/static-corpus \
+            --archive "/tmp/rel-corpus/$STATIC_CORPUS_ARCHIVE" \
+            --max-upstream 60
+          (cd /tmp/rel-corpus && sha256sum "$STATIC_CORPUS_ARCHIVE" > SHA256SUMS)
+          cat /tmp/rel-corpus/SHA256SUMS
+          cat /tmp/static-corpus/summary.json
+
+          if gh release view "$STATIC_CORPUS_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$STATIC_CORPUS_TAG" \
+              "/tmp/rel-corpus/$STATIC_CORPUS_ARCHIVE" \
+              "/tmp/rel-corpus/SHA256SUMS" \
+              --clobber \
+              --repo "${{ github.repository }}"
+          else
+            gh release create "$STATIC_CORPUS_TAG" \
+              "/tmp/rel-corpus/$STATIC_CORPUS_ARCHIVE" \
+              "/tmp/rel-corpus/SHA256SUMS" \
+              --repo "${{ github.repository }}" \
+              --title "OpenHarmony ArkTS 1.2 Static (.abc 0.1.0.7) & Hybrid 1.1/1.2 Offline Corpus v1" \
+              --notes "Deterministic ArkTS 1.2 static .abc + ark_disasm .pa + ark VM stdout ground truth + etsstdlib.abc + real es2abc/ets2panda hybrid .hap fixtures."
+          fi
