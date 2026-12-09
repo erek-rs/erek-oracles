@@ -2,6 +2,12 @@ name: build-static-oracle
 
 on:
   workflow_dispatch:
+    inputs:
+      rebuild_toolchain:
+        description: "Force rebuilding static_core C++ toolchain even if toolchain-static-v1 Release exists"
+        required: false
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -34,7 +40,26 @@ jobs:
       - name: Checkout erek-oracles
         uses: actions/checkout@v4
 
+      - name: Check whether toolchain-static-v1 Release asset already exists
+        id: check_tc
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.rebuild_toolchain }}" = "true" ]; then
+            echo "reuse_tc=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p /tmp/rel-tc
+          if gh release download "$STATIC_TOOLCHAIN_TAG" --repo "${{ github.repository }}" --dir /tmp/rel-tc 2>/dev/null; then
+            (cd /tmp/rel-tc && sha256sum -c SHA256SUMS)
+            echo "reuse_tc=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "reuse_tc=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install Ubuntu 22.04 build dependencies & Panda Python venv
+        if: steps.check_tc.outputs.reuse_tc != 'true'
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -53,6 +78,7 @@ jobs:
           echo "VENV_DIR=$HOME/.venv-panda" >> "$GITHUB_ENV"
 
       - name: Fetch locked OpenHarmony static_core + ets2panda & third-party deps
+        if: steps.check_tc.outputs.reuse_tc != 'true'
         run: |
           set -euo pipefail
           git config --global user.name "erek-oracles-builder"
@@ -71,9 +97,6 @@ jobs:
 
           ln -sfn /tmp/ohos-static/ets_frontend/ets2panda /tmp/ohos-static/runtime_core/static_core/tools/es2panda
 
-          # Rewrite gitcode.com/openharmony mirrors to github.com/openharmony and patch
-          # `clone_repository` to use `--depth 1` commit fetch (both 10x faster and able to
-          # fetch commits on non-default GitHub refs such as `third_party_libxml2@c10a7d6a`).
           sed -i 's|https://gitcode.com/openharmony/|https://github.com/openharmony/|g' \
             /tmp/ohos-static/runtime_core/static_core/scripts/third-party-lists/public
           python3 - <<'PY'
@@ -107,6 +130,7 @@ jobs:
           /tmp/ohos-static/runtime_core/static_core/scripts/install-third-party
 
       - name: Build static_core CLI binaries & etsstdlib.abc
+        if: steps.check_tc.outputs.reuse_tc != 'true'
         run: |
           set -euo pipefail
           cmake -B /tmp/static-build -S /tmp/ohos-static/runtime_core/static_core -G Ninja \
@@ -120,6 +144,7 @@ jobs:
             es2panda etsstdlib ark ark_disasm ark_asm verifier
 
       - name: Package & publish toolchain-static-v1 Release
+        if: steps.check_tc.outputs.reuse_tc != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -147,12 +172,26 @@ jobs:
               --notes "Deterministic Apache-2.0 relocatable Linux x64 static_core 0.1.0.7 CLI bundle (ets2panda/es2panda, ark, ark_disasm, ark_asm, ark_verifier/verifier, etsstdlib.abc) built from arkcompiler_runtime_core@$RUNTIME_CORE_COMMIT + arkcompiler_ets_frontend@$ETS_FRONTEND_COMMIT."
           fi
 
+      - name: Fetch sparse ets2panda/test/runtime/ets when reusing prebuilt toolchain
+        if: steps.check_tc.outputs.reuse_tc == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zstd
+          mkdir -p /tmp/ohos-static/ets_frontend
+          git init -q /tmp/ohos-static/ets_frontend
+          git -C /tmp/ohos-static/ets_frontend sparse-checkout init --cone
+          git -C /tmp/ohos-static/ets_frontend sparse-checkout set ets2panda/test/runtime/ets
+          git -C /tmp/ohos-static/ets_frontend fetch --filter=blob:none --depth 1 \
+            https://github.com/openharmony/arkcompiler_ets_frontend.git "$ETS_FRONTEND_COMMIT"
+          git -C /tmp/ohos-static/ets_frontend checkout -q FETCH_HEAD
+          test "$(git -C /tmp/ohos-static/ets_frontend rev-parse HEAD)" = "$ETS_FRONTEND_COMMIT"
+
       - name: Build & publish corpus-static-v1 Release (from extracted relocatable CLI)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # Delete `/tmp/static-build` first to prove `static-core-cli-linux-x64-v1.tar.zst` has zero build-path leaks!
           rm -rf /tmp/static-build
 
           mkdir -p /tmp/static-cli /tmp/dyn-dl /tmp/dyn-cli /tmp/rel-corpus

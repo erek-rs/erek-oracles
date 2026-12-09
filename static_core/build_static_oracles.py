@@ -40,25 +40,26 @@ SYSTEM_LIB_EXCLUDES = {
 
 CURATED_CASES: tuple[tuple[str, str, bool], ...] = (
     (
-        "01_scalars_and_casts",
+        "c01_scalars_and_casts",
         """\
 function computeMix(a: int, b: long, c: byte): long {
-  let wideA: long = a as long;
-  let shifted: int = (a << 2) ^ (c as int);
+  let wideA: long = a.toLong();
+  let shifted: int = (a << 2) ^ c.toInt();
   let mask: int = shifted & 0xff;
-  return wideA + b + (mask as long);
+  return wideA + b + mask.toLong();
 }
 
 function main(): void {
-  let r1: long = computeMix(15, 1000, 7 as byte);
-  let f: double = (r1 as double) / 2.0;
+  let b7: byte = 7;
+  let r1: long = computeMix(15, 1000, b7);
+  let f: double = r1.toDouble() / 2.0;
   console.log("mix=" + r1 + ",half=" + f);
 }
 """,
         True,
     ),
     (
-        "02_float_nan_cmp",
+        "c02_float_nan_cmp",
         """\
 function classifyPair(a: double, b: double): string {
   let lt: boolean = a < b;
@@ -87,7 +88,7 @@ function main(): void {
         True,
     ),
     (
-        "03_class_inheritance_cha",
+        "c03_class_inheritance_cha",
         """\
 interface Measurable {
   measure(scale: int): int;
@@ -145,7 +146,7 @@ function main(): void {
         True,
     ),
     (
-        "04_closures_and_currying",
+        "c04_closures_and_currying",
         """\
 function makeAdder(seed: int): (x: int) => (y: int) => int {
   return (x: int): ((y: int) => int) => {
@@ -171,13 +172,13 @@ function main(): void {
         True,
     ),
     (
-        "05_typed_try_catch_finally",
+        "c05_typed_try_catch_finally",
         """\
 class DomainError extends Error {
-  code: int;
-  constructor(msg: string, code: int) {
+  errCode: int;
+  constructor(msg: string, errCode: int) {
     super(msg);
-    this.code = code;
+    this.errCode = errCode;
   }
 }
 
@@ -191,10 +192,12 @@ function riskyOp(mode: int): int {
       throw new Error("generic");
     }
     acc = 10;
-  } catch (e: DomainError) {
-    acc = e.code;
-  } catch (e: Error) {
-    acc = 99;
+  } catch (e) {
+    if (e instanceof DomainError) {
+      acc = (e as DomainError).errCode;
+    } else {
+      acc = 99;
+    }
   } finally {
     acc = acc + 1;
   }
@@ -208,7 +211,7 @@ function main(): void {
         True,
     ),
     (
-        "06_typed_arrays_and_loops",
+        "c06_typed_arrays_and_loops",
         """\
 function sumFiltered(nums: int[]): int {
   let total: int = 0;
@@ -234,7 +237,7 @@ function main(): void {
         True,
     ),
     (
-        "07_accessors_and_statics",
+        "c07_accessors_and_statics",
         """\
 class CounterBox {
   static initialBase: int = 10;
@@ -263,7 +266,7 @@ function main(): void {
         True,
     ),
     (
-        "08_generics_and_interfaces",
+        "c08_generics_and_interfaces",
         """\
 class Holder<T> {
   private item: T;
@@ -284,7 +287,7 @@ function main(): void {
         True,
     ),
     (
-        "09_async_await_promise",
+        "c09_async_await_promise",
         """\
 async function stepAsync(x: int): Promise<int> {
   return x * 3 + 1;
@@ -305,7 +308,7 @@ function main(): void {
         True,
     ),
     (
-        "10_string_builder_and_stdlib",
+        "c10_string_builder_and_stdlib",
         """\
 function buildTag(parts: string[]): string {
   let sb: StringBuilder = new StringBuilder();
@@ -326,7 +329,7 @@ function main(): void {
         True,
     ),
     (
-        "11_nullable_and_switch",
+        "c11_nullable_and_switch",
         """\
 function describeOpt(label: string | null, code: int): string {
   let prefix: string = label ?? "none";
@@ -352,7 +355,7 @@ function main(): void {
         True,
     ),
     (
-        "12_ani_native_declarations",
+        "c12_ani_native_declarations",
         """\
 export class NativeCryptoBridge {
   static native digestHex(payload: string): string;
