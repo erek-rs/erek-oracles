@@ -78,48 +78,31 @@ jobs:
             /tmp/ohos-static/runtime_core/static_core/scripts/third-party-lists/public
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           p = Path("/tmp/ohos-static/runtime_core/static_core/scripts/install-third-party")
           src = p.read_text(encoding="utf-8")
-          old_fn = """function clone_repository() {
-              local lib_repo="$1"
-              local lib_dir="$2"
-
-              for i in `seq 1 $NUM_CLONE_ATTEMPTS`
-              do
-                  echo "$MSG_PREFIX Cloning $lib_dir, attempt $i / $NUM_CLONE_ATTEMPTS"
-                  GIT_SSL_NO_VERIFY=true git clone --verbose "$lib_repo" "$lib_dir" || continue
-
-                  pushd "$lib_dir"
-                      git checkout "$commit_id"
-                  popd
-                  return
-              done
-
-              echo "$MSG_PREFIX Failed to clone $lib_dir"
-              exit 1
-          }""".replace("\n          ", "\n")
-          new_fn = """function clone_repository() {
-              local lib_repo="$1"
-              local lib_dir="$2"
-
-              for i in `seq 1 $NUM_CLONE_ATTEMPTS`
-              do
-                  echo "$MSG_PREFIX Shallow-fetching $lib_dir @ $commit_id, attempt $i / $NUM_CLONE_ATTEMPTS"
-                  rm -rf "$lib_dir"
-                  mkdir -p "$lib_dir"
-                  git init -q "$lib_dir"
-                  git -C "$lib_dir" remote add origin "$lib_repo"
-                  GIT_SSL_NO_VERIFY=true git -C "$lib_dir" fetch --depth 1 origin "$commit_id" || continue
-                  git -C "$lib_dir" checkout -q FETCH_HEAD
-                  return
-              done
-
-              echo "$MSG_PREFIX Failed to clone $lib_dir"
-              exit 1
-          }""".replace("\n          ", "\n")
-          assert old_fn in src, "expected clone_repository body in install-third-party"
-          p.write_text(src.replace(old_fn, new_fn, 1), encoding="utf-8")
+          new_fn = "\n".join([
+              "function clone_repository() {",
+              '    local lib_repo="$1"',
+              '    local lib_dir="$2"',
+              '    for i in $(seq 1 $NUM_CLONE_ATTEMPTS); do',
+              '        echo "$MSG_PREFIX Shallow-fetching $lib_dir @ $commit_id, attempt $i / $NUM_CLONE_ATTEMPTS"',
+              '        rm -rf "$lib_dir"',
+              '        mkdir -p "$lib_dir"',
+              '        git init -q "$lib_dir"',
+              '        git -C "$lib_dir" remote add origin "$lib_repo"',
+              '        GIT_SSL_NO_VERIFY=true git -C "$lib_dir" fetch --depth 1 origin "$commit_id" || continue',
+              '        git -C "$lib_dir" checkout -q FETCH_HEAD',
+              "        return",
+              "    done",
+              '    echo "$MSG_PREFIX Failed to clone $lib_dir"',
+              "    exit 1",
+              "}",
+          ])
+          patched, n = re.subn(r"function clone_repository\(\) \{.*?\n\}", new_fn, src, count=1, flags=re.S)
+          assert n == 1, f"expected 1 clone_repository replacement, got {n}"
+          p.write_text(patched, encoding="utf-8")
           PY
           /tmp/ohos-static/runtime_core/static_core/scripts/install-third-party
 
