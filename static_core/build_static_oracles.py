@@ -1084,19 +1084,27 @@ def compile_and_probe_ets(
     pa_path.parent.mkdir(parents=True, exist_ok=True)
 
     src_path.write_text(ets_src_text, encoding="utf-8")
-    comp = subprocess.run(
-        [
-            str(ets2panda),
-            "--extension=ets",
-            "--opt-level=2",
-            f"--output={abc_path}",
-            str(src_path),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
+    try:
+        comp = subprocess.run(
+            [
+                str(ets2panda),
+                "--extension=ets",
+                "--opt-level=2",
+                f"--output={abc_path}",
+                str(src_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        for p in (src_path, abc_path, pa_path):
+            if p.exists():
+                p.unlink()
+        if suite == "curated":
+            raise RuntimeError(f"curated case {case_id} timed out in ets2panda")
+        return None
     if comp.returncode != 0 or not abc_path.is_file():
         for p in (src_path, abc_path, pa_path):
             if p.exists():
@@ -1106,22 +1114,47 @@ def compile_and_probe_ets(
     abc_bytes = abc_path.read_bytes()
     ver = verify_static_abc_header(abc_bytes)
 
-    subprocess.run(
-        [str(ark_disasm), str(abc_path), str(pa_path)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=True,
-    )
+    try:
+        dis_proc = subprocess.run(
+            [str(ark_disasm), str(abc_path), str(pa_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        for p in (src_path, abc_path, pa_path):
+            if p.exists():
+                p.unlink()
+        if suite == "curated":
+            raise RuntimeError(f"curated case {case_id} timed out in ark_disasm")
+        return None
+    if dis_proc.returncode != 0 or not pa_path.is_file():
+        if suite != "curated":
+            for p in (src_path, abc_path, pa_path):
+                if p.exists():
+                    p.unlink()
+            return None
+        raise RuntimeError(
+            f"curated case {case_id} failed ark_disasm (rc={dis_proc.returncode}): {dis_proc.stderr}"
+        )
 
     boot_arg = f"--boot-panda-files={stdlib_abc}"
-    ver_proc = subprocess.run(
-        [str(ark_verifier), "--load-runtimes=ets", boot_arg, str(abc_path)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
+    try:
+        ver_proc = subprocess.run(
+            [str(ark_verifier), "--load-runtimes=ets", boot_arg, str(abc_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        for p in (src_path, abc_path, pa_path):
+            if p.exists():
+                p.unlink()
+        if suite == "curated":
+            raise RuntimeError(f"curated case {case_id} timed out in ark_verifier")
+        return None
     if ver_proc.returncode != 0:
         if suite != "curated":
             for p in (src_path, abc_path, pa_path):
@@ -1135,19 +1168,27 @@ def compile_and_probe_ets(
     entry_point: str | None = None
     if run_vm:
         entry_point = f"{case_id}.ETSGLOBAL::main"
-        vm_proc = subprocess.run(
-            [
-                str(ark_bin),
-                "--load-runtimes=ets",
-                boot_arg,
-                str(abc_path),
-                entry_point,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        try:
+            vm_proc = subprocess.run(
+                [
+                    str(ark_bin),
+                    "--load-runtimes=ets",
+                    boot_arg,
+                    str(abc_path),
+                    entry_point,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            for p in (src_path, abc_path, pa_path):
+                if p.exists():
+                    p.unlink()
+            if suite == "curated":
+                raise RuntimeError(f"curated case {case_id} timed out in ark VM")
+            return None
         if vm_proc.returncode != 0:
             if suite != "curated":
                 for p in (src_path, abc_path, pa_path):
