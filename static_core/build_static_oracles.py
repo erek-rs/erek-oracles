@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Reproducible OpenHarmony ArkTS 1.2 (`static_core` 0.1.0.7 + `ets2panda`) toolchain & corpus builder.
 
-Produces two deterministic `.tar.zst` Release archives for `erek-rs/erek-oracles` (`#69`):
+Produces deterministic `.tar.zst` Release archives for `erek-rs/erek-oracles` (`#69`, `#142`):
   1. `static-core-cli-linux-x64-v1.tar.zst` (`toolchain-static-v1`)
-  2. `corpus-static-v1.tar.zst` (`corpus-static-v1`)
+  2. `corpus-static-v2.tar.zst` (`corpus-static-v2`, preserving `corpus-static-v1`)
 
 Invariants:
   - Zero recursion (all directory/graph walks use explicit iterative queues/stacks; zero self/mutual `def` cycles).
@@ -367,6 +367,323 @@ export class NativeCryptoBridge {
 }
 """,
         False,
+    ),
+    (
+        "c13_enums_and_ordinals",
+        """\
+enum Priority {
+  Low = 1,
+  Medium = 5,
+  High = 10
+}
+
+function scorePriority(p: Priority): string {
+  let v: int = p.valueOf();
+  let label: string = "low";
+  if (p == Priority.High) {
+    label = "high";
+  } else if (p == Priority.Medium) {
+    label = "med";
+  }
+  return label + "=" + v;
+}
+
+function main(): void {
+  console.log(scorePriority(Priority.Low) + "," + scorePriority(Priority.Medium) + "," + scorePriority(Priority.High));
+}
+""",
+        True,
+    ),
+    (
+        "c14_generic_pair_and_box",
+        """\
+class Pair<K, V> {
+  readonly key: K;
+  readonly val: V;
+  constructor(key: K, val: V) {
+    this.key = key;
+    this.val = val;
+  }
+}
+
+function swapPair<A, B>(p: Pair<A, B>): Pair<B, A> {
+  return new Pair<B, A>(p.val, p.key);
+}
+
+function formatPair(p: Pair<string, int>): string {
+  let s: Pair<int, string> = swapPair<string, int>(p);
+  return p.key + ":" + p.val + "->" + s.key + ":" + s.val;
+}
+
+function main(): void {
+  let p: Pair<string, int> = new Pair<string, int>("port", 8080);
+  console.log(formatPair(p));
+}
+""",
+        True,
+    ),
+    (
+        "c15_multi_interface_dispatch",
+        """\
+interface Identifiable {
+  idTag(): string;
+}
+
+interface Weighted {
+  weight(): int;
+}
+
+class PipelineStage implements Identifiable, Weighted {
+  private name: string;
+  private cost: int;
+  constructor(name: string, cost: int) {
+    this.name = name;
+    this.cost = cost;
+  }
+  idTag(): string {
+    return "stage:" + this.name;
+  }
+  weight(): int {
+    return this.cost * 2;
+  }
+}
+
+function summarize(i: Identifiable, w: Weighted): string {
+  return i.idTag() + "#" + w.weight();
+}
+
+function main(): void {
+  let st: PipelineStage = new PipelineStage("lift", 21);
+  console.log(summarize(st, st));
+}
+""",
+        True,
+    ),
+    (
+        "c16_nested_try_rethrow_finally",
+        """\
+class ParseFault extends Error {
+  offset: int;
+  constructor(msg: string, offset: int) {
+    super(msg);
+    this.offset = offset;
+  }
+}
+
+function decodeStep(x: int): string {
+  let log: string = "begin";
+  try {
+    try {
+      if (x < 0) {
+        throw new ParseFault("neg", -x);
+      }
+      if (x == 0) {
+        throw new Error("zero");
+      }
+      log = log + ":ok" + x;
+    } catch (inner) {
+      if (inner instanceof ParseFault) {
+        log = log + ":pf" + (inner as ParseFault).offset;
+      } else {
+        log = log + ":rethrow";
+        throw inner;
+      }
+    } finally {
+      log = log + ":inFin";
+    }
+  } catch (outer) {
+    log = log + ":outCatch";
+  } finally {
+    log = log + ":outFin";
+  }
+  return log;
+}
+
+function main(): void {
+  console.log(decodeStep(5) + "|" + decodeStep(-3) + "|" + decodeStep(0));
+}
+""",
+        True,
+    ),
+    (
+        "c17_labeled_nested_loops",
+        """\
+function scanGrid(rows: int, cols: int, stopAt: int): int {
+  let acc: int = 0;
+  outer: for (let r: int = 0; r < rows; r++) {
+    for (let c: int = 0; c < cols; c++) {
+      let cell: int = r * 10 + c;
+      if (c == 1) {
+        continue;
+      }
+      if (cell == stopAt) {
+        break outer;
+      }
+      acc = acc + cell;
+    }
+  }
+  return acc;
+}
+
+function main(): void {
+  console.log("grid=" + scanGrid(4, 4, 22));
+}
+""",
+        True,
+    ),
+    (
+        "c18_static_init_block",
+        """\
+class CrcSmallTable {
+  static table: FixedArray<int> = [0, 0, 0, 0];
+  static seed: int = 7;
+  static {
+    for (let i: int = 0; i < 4; i++) {
+      CrcSmallTable.table[i] = (i + 1) * CrcSmallTable.seed;
+    }
+  }
+
+  static lookup(idx: int): int {
+    return CrcSmallTable.table[idx & 3];
+  }
+}
+
+function main(): void {
+  console.log(CrcSmallTable.lookup(0) + "," + CrcSmallTable.lookup(2) + "," + CrcSmallTable.lookup(3));
+}
+""",
+        True,
+    ),
+    (
+        "c19_mutable_closure_capture",
+        """\
+function makeAccumulator(initial: int): (delta: int) => int {
+  let current: int = initial;
+  return (delta: int): int => {
+    current = current + delta;
+    return current;
+  };
+}
+
+function main(): void {
+  let acc = makeAccumulator(10);
+  let a1: int = acc(5);
+  let a2: int = acc(-3);
+  let a3: int = acc(20);
+  console.log(a1 + "," + a2 + "," + a3);
+}
+""",
+        True,
+    ),
+    (
+        "c20_string_switch_dispatch",
+        """\
+function routeOp(op: string, a: int, b: int): int {
+  let out: int = 0;
+  switch (op) {
+    case "add":
+      out = a + b;
+      break;
+    case "sub":
+      out = a - b;
+      break;
+    case "mul":
+      out = a * b;
+      break;
+    default:
+      out = -1;
+      break;
+  }
+  return out;
+}
+
+function main(): void {
+  console.log(routeOp("add", 8, 5) + ":" + routeOp("mul", 6, 7) + ":" + routeOp("nop", 1, 2));
+}
+""",
+        True,
+    ),
+    (
+        "c21_multidim_matrix_trace",
+        """\
+function buildAndTrace(): int {
+  let mat: int[][] = [
+    [11, 12, 13],
+    [21, 22, 23],
+    [31, 32, 33]
+  ];
+  let diag: int = 0;
+  for (let k: int = 0; k < mat.length; k++) {
+    diag = diag + mat[k][k];
+  }
+  return diag + mat[0][2];
+}
+
+function main(): void {
+  console.log("trace=" + buildAndTrace());
+}
+""",
+        True,
+    ),
+    (
+        "c22_long_bitwise_and_shifts",
+        """\
+function mixBits64(x: long, y: long): long {
+  let rot: long = ((x << 5) | (x >>> 11)) & 0xffffffff;
+  let xored: long = (rot ^ y) & 0x7fffffff;
+  let signedShift: long = xored >> 2;
+  return signedShift + (x & 0xff);
+}
+
+function main(): void {
+  let r1: long = mixBits64(0x12345, 0x6789);
+  let r2: long = mixBits64(0xf00d, 0x0ace);
+  console.log("b64=" + r1 + ":" + r2);
+}
+""",
+        True,
+    ),
+    (
+        "c23_default_and_rest_params",
+        """\
+function foldValues(scale: int = 2, bias: int = 1, ...nums: int[]): int {
+  let sum: int = bias;
+  for (let i: int = 0; i < nums.length; i++) {
+    sum = sum + nums[i] * scale;
+  }
+  return sum;
+}
+
+function main(): void {
+  console.log(foldValues() + "," + foldValues(3) + "," + foldValues(2, 10, 4, 5, 6));
+}
+""",
+        True,
+    ),
+    (
+        "c24_async_loop_accumulation",
+        """\
+async function fetchUnit(idx: int): Promise<int> {
+  return (idx + 1) * 10;
+}
+
+async function sumAsyncUnits(limit: int): Promise<string> {
+  let total: int = 0;
+  for (let i: int = 0; i < limit; i++) {
+    let part: int = await fetchUnit(i);
+    total = total + part;
+  }
+  return "sum=" + total;
+}
+
+function main(): void {
+  let p: Promise<string> = sumAsyncUnits(4);
+  p.then((res: string): void => {
+    console.log(res);
+  });
+}
+""",
+        True,
     ),
 )
 
@@ -1030,6 +1347,155 @@ export function pushStaticSecretToJs(): void {
             }
         )
 
+        # Fixture 3: Dynamic 1.1 exports getter/property -> Static 1.2 `getProperty` -> static sink.
+        dyn3_js = td_p / "dyn_prop_box.js"
+        dyn3_abc = td_p / "dyn_prop_box.abc"
+        dyn3_js.write_text(
+            """\
+export function buildSecretObject() {
+  return { token: globalThis.__erek_dyn_prop_source__() };
+}
+""",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [
+                str(es2abc),
+                "--module",
+                "--merge-abc",
+                "--output",
+                str(dyn3_abc),
+                str(dyn3_js),
+            ],
+            check=True,
+        )
+
+        st3_ets = td_p / "static_prop_reader.ets"
+        st3_abc = td_p / "static_prop_reader.abc"
+        st3_ets.write_text(
+            """\
+class StaticPropSink {
+  static native auditPropertyLeak(secret: string): void;
+}
+
+export function pullDynamicProperty(): void {
+  let modVal: ESValue = ESValue.load("./dyn_prop_box");
+  let objVal: ESValue = modVal.invokeMethod("buildSecretObject");
+  let tokVal: ESValue = objVal.getProperty("token");
+  StaticPropSink.auditPropertyLeak(tokVal.toString());
+}
+""",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [
+                str(ets2panda),
+                "--extension=ets",
+                "--opt-level=2",
+                f"--output={st3_abc}",
+                str(st3_ets),
+            ],
+            check=True,
+        )
+        verify_static_abc_header(st3_abc.read_bytes())
+
+        hap3_rel = "hybrid/dyn_prop_to_static_sink.hap"
+        hap3_sha = write_deterministic_zip(
+            out_dir / hap3_rel,
+            [
+                ("module.json", mod_json_1),
+                ("ets/modules.abc", dyn3_abc.read_bytes()),
+                ("ets/modules_static.abc", st3_abc.read_bytes()),
+            ],
+        )
+        records.append(
+            {
+                "id": "hybrid/dyn_prop_to_static_sink",
+                "hap_path": hap3_rel,
+                "hap_sha256": hap3_sha,
+                "direction": "dynamic_1.1_to_static_1.2",
+                "source": "__erek_dyn_prop_source__",
+                "sink": "StaticPropSink.auditPropertyLeak",
+            }
+        )
+
+        # Fixture 4: Static 1.2 wraps field via `setProperty` -> Dynamic 1.1 reads property -> JS sink.
+        dyn4_js = td_p / "dyn_prop_consumer.js"
+        dyn4_abc = td_p / "dyn_prop_consumer.abc"
+        dyn4_js.write_text(
+            """\
+export function makeCarrier() {
+  return {};
+}
+
+export function consumeCarrier(carrier) {
+  globalThis.__erek_dyn_prop_sink__(carrier.secretField);
+}
+""",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [
+                str(es2abc),
+                "--module",
+                "--merge-abc",
+                "--output",
+                str(dyn4_abc),
+                str(dyn4_js),
+            ],
+            check=True,
+        )
+
+        st4_ets = td_p / "static_prop_writer.ets"
+        st4_abc = td_p / "static_prop_writer.abc"
+        st4_ets.write_text(
+            """\
+class StaticCredentialVault {
+  static native fetchVaultKey(): string;
+}
+
+export function writeStaticPropertyToJs(): void {
+  let key: string = StaticCredentialVault.fetchVaultKey();
+  let modVal: ESValue = ESValue.load("./dyn_prop_consumer");
+  let carrier: ESValue = modVal.invokeMethod("makeCarrier");
+  carrier.setProperty("secretField", ESValue.wrapString(key));
+  modVal.invokeMethod("consumeCarrier", carrier);
+}
+""",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [
+                str(ets2panda),
+                "--extension=ets",
+                "--opt-level=2",
+                f"--output={st4_abc}",
+                str(st4_ets),
+            ],
+            check=True,
+        )
+        verify_static_abc_header(st4_abc.read_bytes())
+
+        hap4_rel = "hybrid/static_prop_to_dyn_sink.hap"
+        hap4_sha = write_deterministic_zip(
+            out_dir / hap4_rel,
+            [
+                ("module.json", mod_json_1),
+                ("ets/modules.abc", dyn4_abc.read_bytes()),
+                ("ets/modules_static.abc", st4_abc.read_bytes()),
+            ],
+        )
+        records.append(
+            {
+                "id": "hybrid/static_prop_to_dyn_sink",
+                "hap_path": hap4_rel,
+                "hap_sha256": hap4_sha,
+                "direction": "static_1.2_to_dynamic_1.1",
+                "source": "StaticCredentialVault.fetchVaultKey",
+                "sink": "__erek_dyn_prop_sink__",
+            }
+        )
+
     return records
 
 
@@ -1200,7 +1666,7 @@ def parse_args() -> argparse.Namespace:
     p_cp.add_argument("--ets-tests-dir", type=Path, default=None)
     p_cp.add_argument("--out-dir", type=Path, required=True)
     p_cp.add_argument("--archive", type=Path, required=True)
-    p_cp.add_argument("--max-upstream", type=int, default=60)
+    p_cp.add_argument("--max-upstream", type=int, default=300)
 
     return ap.parse_args()
 

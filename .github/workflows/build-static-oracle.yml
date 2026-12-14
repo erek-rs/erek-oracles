@@ -24,8 +24,8 @@ env:
   DYN_TOOLCHAIN_ARCHIVE: ark-toolchain-ohos-7.0-linux-x64.tar.zst
   STATIC_TOOLCHAIN_TAG: toolchain-static-v1
   STATIC_TOOLCHAIN_ARCHIVE: static-core-cli-linux-x64-v1.tar.zst
-  STATIC_CORPUS_TAG: corpus-static-v1
-  STATIC_CORPUS_ARCHIVE: corpus-static-v1.tar.zst
+  STATIC_CORPUS_TAG: corpus-static-v2
+  STATIC_CORPUS_ARCHIVE: corpus-static-v2.tar.zst
 
 jobs:
   build-and-publish:
@@ -187,7 +187,7 @@ jobs:
           git -C /tmp/ohos-static/ets_frontend checkout -q FETCH_HEAD
           test "$(git -C /tmp/ohos-static/ets_frontend rev-parse HEAD)" = "$ETS_FRONTEND_COMMIT"
 
-      - name: Build & publish corpus-static-v1 Release (from extracted relocatable CLI)
+      - name: Build & publish corpus-static-v2 Release (from extracted relocatable CLI)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -211,7 +211,7 @@ jobs:
             --ets-tests-dir /tmp/ohos-static/ets_frontend/ets2panda/test/runtime/ets \
             --out-dir /tmp/static-corpus \
             --archive "/tmp/rel-corpus/$STATIC_CORPUS_ARCHIVE" \
-            --max-upstream 60
+            --max-upstream 300
           (cd /tmp/rel-corpus && sha256sum "$STATIC_CORPUS_ARCHIVE" > SHA256SUMS)
           cat /tmp/rel-corpus/SHA256SUMS
           cat /tmp/static-corpus/summary.json
@@ -227,6 +227,6 @@ jobs:
               "/tmp/rel-corpus/$STATIC_CORPUS_ARCHIVE" \
               "/tmp/rel-corpus/SHA256SUMS" \
               --repo "${{ github.repository }}" \
-              --title "OpenHarmony ArkTS 1.2 Static (.abc 0.1.0.7) & Hybrid 1.1/1.2 Offline Corpus v1" \
-              --notes "Deterministic ArkTS 1.2 static .abc + ark_disasm .pa + ark VM stdout ground truth + etsstdlib.abc + real es2abc/ets2panda hybrid .hap fixtures."
+              --title "OpenHarmony ArkTS 1.2 Static (.abc 0.1.0.7) & Hybrid 1.1/1.2 Offline Corpus v2" \
+              --notes "Expanded deterministic ArkTS 1.2 static .abc (24 curated + 300 upstream runtime fixtures) + ark_disasm .pa + ark VM stdout ground truth + etsstdlib.abc + real es2abc/ets2panda hybrid .hap fixtures."
           fi
